@@ -204,16 +204,8 @@
    within the same session is a no-op in PG too)."
   [session-id table id]
   (let [key [table id]
-        [old new] (swap-vals! lock-registry
-                              (fn [reg]
-                                (if-let [holder (get reg key)]
-                                  (if (= holder session-id) reg reg)
-                                  (assoc reg key session-id))))]
-    (let [holder (get new key)]
-      (cond
-        (= holder session-id) :acquired
-        holder                :conflict
-        :else                 :acquired))))
+        holders (swap! lock-registry #(if (contains? % key) % (assoc % key session-id)))]
+    (if (= session-id (get holders key)) :acquired :conflict)))
 
 (defn- fresh-insert-fn
   "Tag an INSERT transaction function that writes only fresh rows.
@@ -3251,7 +3243,7 @@
    materialized into returned tx-data, so commit/rebase never reserves a
    sequence value again. Deterministic constraints and ON CONFLICT arbitration
    remain writer-side checks and may be re-evaluated on the commit basis."
-  [parsed base-db resolve-value]
+  [parsed base-db resolve-value & [lock-target]]
   (let [table-name (:table parsed)
         constraint-plan (row-constraint-plan base-db table-name)
         before-triggers (matching-triggers base-db table-name :insert :before :row nil)
@@ -3260,7 +3252,8 @@
                        (plain-unique-specs base-db table-name constraint-plan))
         lookup (when (some #(= :catalog (:kind %)) unique-specs)
                  (unique-constraints/conflict-lookup base-db table-name))]
-    (loop [candidates (:insert-candidates parsed)
+    (loop [base-db base-db
+           candidates (:insert-candidates parsed)
            assignment-plans (:insert-assignment-plans parsed)
            prepared []
            conflict-state nil
@@ -3301,14 +3294,16 @@
               (when (and on-conflict? (some? candidate))
                 ((:insert-candidate-step parsed)
                  base-db conflict-state candidate
-                 (nth (first (:tx-data parsed)) 3 nil)))
+                 (nth (first (:tx-data parsed)) 3 nil)
+                 (when lock-target (partial lock-target (nil? conflict-state)))))
               next-seen-unique (if on-conflict?
                                  seen-unique
                                  (validate-plain-candidate-unique!
                                   base-db table-name unique-specs lookup seen-unique candidate))
               replay-tx-data (when-not on-conflict?
                                (single-insert-candidate-tx-data parsed candidate))]
-          (recur (next candidates)
+          (recur (or (get-in next-conflict-state [::stmt/conflict-context :db]) base-db)
+                 (next candidates)
                  (next assignment-plans)
                  (if on-conflict?
                    prepared
@@ -3597,18 +3592,40 @@
     (joined-write-rows ctx db schema parsed)
     (match-plain-delete-rows db schema parsed)))
 
+(defn- physical-row-owner [db table branches eid]
+  (if branches
+    (or (:table (inheritance/row-branch branches (d/entity db eid)))
+        (throw (ex-info "Missing physical row owner" {:table table :eid eid})))
+    table))
+
 (defn- physical-row-groups [db table eids]
   (if-let [branches (inheritance/scan-branches db table)]
-    (->> eids
-         (group-by (fn [eid]
-                     (or (:table (inheritance/row-branch branches (d/entity db eid)))
-                         (throw (ex-info "Missing physical row owner" {:table table :eid eid})))))
-         (sort-by key))
+    (sort-by key (group-by #(physical-row-owner db table branches %) eids))
     [[table eids]]))
 
 (defn- lock-physical-rows! [db table session-id tx-state eids]
   (doseq [[owner rows] (physical-row-groups db table eids)]
-    (lock-rows-blocking! session-id tx-state owner rows row-lock-timeout-ms)))
+    (lock-rows-blocking! session-id tx-state [(db-ring-key db) owner] rows row-lock-timeout-ms)))
+
+(defn- lock-selected-rows [db tx-state {:keys [wait table]} rows]
+  (let [session-id (:session-id @tx-state)
+        branches (inheritance/scan-branches db table)]
+    (into []
+          (keep (fn [row]
+                  (let [row (vec row)
+                        eid (peek row)
+                        owner [(db-ring-key db) (physical-row-owner db table branches eid)]]
+                    (if (= :acquired (acquire-lock! session-id owner eid))
+                      (do (swap! tx-state update :owned-locks (fnil conj #{}) [owner eid])
+                          (pop row))
+                      (case wait
+                        :skip nil
+                        ;; Blocking SELECT needs a fresh predicate and projection
+                        ;; after a wait. Preserve its existing error until then.
+                        (:block :nowait) (throw (ex-info "lock not available"
+                                                         {:error :lock-not-available
+                                                          :table table})))))))
+          rows)))
 
 (defn- fire-physical-after-triggers! [db op groups columns]
   (doseq [[owner rows] groups]
@@ -9317,75 +9334,10 @@
                              (< (count candidate-results) limit))
                       (run-query exact-query exact-in-args)
                       candidate-results)
-            ;; FOR UPDATE / FOR NO KEY UPDATE / SKIP LOCKED / NOWAIT.
-            ;; Extract the `id` column from each result row, check the
-            ;; server-wide lock registry, and either:
-            ;;   :skip    — drop rows held by another session
-            ;;   :nowait  — raise 55P03 if any row held by another
-            ;;   :block   — acquire optimistically (no real blocking
-            ;;              possible; behaves like :nowait for correctness)
-            results
-            (if for-update
-              (let [{:keys [wait table]} for-update
-                    id-idx (some (fn [[i a]]
-                                   (when (and (string? a)
-                                              (or (= a "id")
-                                                  (str/ends-with? a ".id")))
-                                     i))
-                                 (map-indexed vector find-aliases))
-                    session-id (:session-id @tx-state)]
-                (if-not (and id-idx session-id)
-                  results ;; can't lock without an id column; no-op
-                  (let [results-vec (mapv (fn [r] (if (sequential? r) (vec r) [r]))
-                                          results)]
-                    (case wait
-                      :skip
-                      (let [kept (vec (keep (fn [row]
-                                              (let [id (nth row id-idx nil)]
-                                                (when (and (some? id)
-                                                           (= :acquired (acquire-lock! session-id table id)))
-                                                  (swap! tx-state update :owned-locks (fnil conj #{}) [table id])
-                                                  row)))
-                                            results-vec))]
-                        kept)
-                      :nowait
-                      (let [conflict (some (fn [row]
-                                             (let [id (nth row id-idx nil)]
-                                               (when (and (some? id)
-                                                          (= :conflict (acquire-lock! session-id table id)))
-                                                 id)))
-                                           results-vec)]
-                        (if conflict
-                          (throw (ex-info "lock not available"
-                                          {:error :lock-not-available
-                                           :table table}))
-                          (do
-                            (doseq [row results-vec
-                                    :let [id (nth row id-idx nil)]
-                                    :when (some? id)]
-                              (swap! tx-state update :owned-locks (fnil conj #{}) [table id]))
-                            results-vec)))
-                      :block
-                      ;; No way to actually wait; behave like :nowait
-                      ;; (strict) — the session that would block simply
-                      ;; sees the error. Most PG clients retry.
-                      (let [conflict (some (fn [row]
-                                             (let [id (nth row id-idx nil)]
-                                               (when (and (some? id)
-                                                          (= :conflict (acquire-lock! session-id table id)))
-                                                 id)))
-                                           results-vec)]
-                        (if conflict
-                          (throw (ex-info "lock not available"
-                                          {:error :lock-not-available
-                                           :table table}))
-                          (do
-                            (doseq [row results-vec
-                                    :let [id (nth row id-idx nil)]
-                                    :when (some? id)]
-                              (swap! tx-state update :owned-locks (fnil conj #{}) [table id]))
-                            results-vec)))))))
-              results)
+            results (if (and for-update (:table for-update))
+                      (lock-selected-rows query-db tx-state for-update results)
+                      results)
+            query (cond-> query (and for-update (:table for-update)) (update :find pop))
             ;; SQL requires: aggregate on empty result → one row with defaults
             ;; COUNT(*) → 0, SUM/AVG/MIN/MAX → NULL.
             ;; This applies ONLY when there is no GROUP BY — i.e.
@@ -9915,6 +9867,29 @@
         (assoc insert-source :source {:literal-rows (vec rows)}))
       insert-source)))
 
+(defn- conflict-target-locker [conn tx-state session-state table base-db]
+  (let [session-id (:session-id @tx-state)
+        branches (delay (inheritance/scan-branches base-db table))
+        refresh? (#{"read committed" "read uncommitted"} (effective-isolation tx-state session-state))
+        catalog (delay (catalog-basis/capture base-db))]
+    (when (and session-id (nil? (:origin-db base-db)))
+      (fn [first-candidate? db eid]
+        (let [owner [(db-ring-key db) (physical-row-owner db table @branches eid)]]
+          (lock-row-blocking! session-id tx-state owner eid row-lock-timeout-ms)
+          (let [current (d/db conn)
+                begin (:begin-max-tx @tx-state)
+                end (:max-tx current)]
+            (when (and (> (long end) (long begin))
+                       (not= ::sequence-only (ring-write-eas-graced (db-ring-key current) begin end)))
+              ;; A partial command or buffered write can contain speculative
+              ;; entity IDs. A fresh snapshot would invalidate those identities.
+              (when-not (and refresh? first-candidate? (empty? (:tx-buffer @tx-state)))
+                (throw (ex-info "could not serialize access due to concurrent update"
+                                {:error :serialization-failure})))
+              (assert-catalog-current! @catalog current)
+              (swap! tx-state assoc :speculative-db current :begin-max-tx end)
+              current)))))))
+
 (defn- exec-insert
   [ctx parsed]
   (let [{:keys [conn tx-state session-state]} ctx
@@ -9940,7 +9915,10 @@
                   (reject-explicit-always-identities!
                    (:tx-data parsed) (:table parsed) spec-db))
               table-name (:table parsed)
-              prepared0 (prepare-insert-candidates parsed spec-db resolver)
+              prepared0 (prepare-insert-candidates
+                         parsed spec-db resolver
+                         (when (= :on-conflict (:insert-mode parsed))
+                           (conflict-target-locker conn tx-state session-state table-name spec-db)))
               ;; Same point as the autocommit path: BEFORE ROW triggers
               ;; see the prepared candidate and may rewrite or suppress
               ;; it.

@@ -6805,7 +6805,7 @@
                       :wait (cond (.isSkipLocked select) :skip
                                   (.isNoWait select)     :nowait
                                   :else                  :block)
-                      :table (or alias name)})
+                      :table name})
         _ (when (and fetch-with-ties?
                      (= :skip (:wait for-update)))
             (throw
@@ -7967,6 +7967,11 @@
                            default-table)
                     (remove #{(ctx/entity-var! ctx default-table)} with-vars)
                     with-vars)
+        ;; Row locks use the source entity even when the projection omits its
+        ;; primary key. The executor consumes this last field before projection.
+        find-elems-vec (cond-> find-elems-vec
+                         (and for-update default-table)
+                         (conj (ctx/entity-var! ctx default-table)))
         ;; Remove :with vars that appear in :find (Datahike disallows overlap)
         find-syms (set (mapcat (fn [elem]
                                  (if (seq? elem) (filter symbol? (flatten elem)) [elem]))
@@ -9806,120 +9811,115 @@
       (row-constraints/validate-pre-arbiter!
        txdb table-name attrs constraint-plan eval-check nil))))
 
-(defn- reduce-on-conflict
-  [txdb row-attrs set-params
-   {:keys [table-name conflict-cols do-nothing?] :as plan}
-   & [initial]]
-  (let [cached-context (::conflict-context initial)
-        lookup (or (:lookup cached-context) (unique-constraints/conflict-lookup txdb table-name))
-        update-evaluator (or (:update-evaluator cached-context) (delay (conflict-update-evaluator txdb plan)))
-        unique-specs (or (:unique-specs cached-context)
-                         (conflict-unique-specs txdb table-name))
-        arbiters (if conflict-cols
-                   [conflict-cols]
-                   (mapv :cols unique-specs))
-        spec-by-cols (into {} (map (juxt :cols identity)) unique-specs)
-        constraint-plan (or (:constraint-plan cached-context)
-                            (row-constraints/constraint-plan txdb table-name))
-        entries-for (fn [attrs specs]
-                      (into []
-                            (keep (fn [{:keys [cols name]}]
-                                    (some-> (arbiter-entry attrs cols)
-                                            (assoc :name name))))
-                            specs))
-        arbiter-specs (mapv (fn [cols]
-                              (or (get spec-by-cols cols) {:cols cols}))
-                            arbiters)
-        matching-current
-        (fn [key->ref effective-rows {:keys [cols values key]}]
-          (or (get key->ref key)
-              (when-let [eid (lookup cols values)]
-                (if-let [effective (get effective-rows eid)]
-                  (when (= key (:key (arbiter-entry effective cols))) eid)
-                  eid))))]
-    (reduce
-     (fn [{:keys [key->ref affected-existing effective-rows]
-           :as result}
-          raw-attrs]
-       (let [{attrs :attrs}
-             (materialize-conflict-defaults
-              txdb raw-attrs constraint-plan (:schema txdb))
-             _ (validate-conflict-row-constraints!
-                txdb table-name attrs constraint-plan effective-rows false)
-             arbiter-entries (entries-for attrs arbiter-specs)
-             all-entries (entries-for attrs unique-specs)
-             existing (some #(matching-current key->ref effective-rows %)
-                            arbiter-entries)]
-         (cond
-           existing
-           (cond
-             do-nothing? result
+(defn- conflict-context [db {:keys [table-name conflict-cols] :as plan}]
+  (let [specs (conflict-unique-specs db table-name)]
+    {:db db
+     :lookup (unique-constraints/conflict-lookup db table-name)
+     :unique-specs specs
+     :arbiter-specs (if conflict-cols
+                      [(or (some #(when (= conflict-cols (:cols %)) %) specs)
+                           {:cols conflict-cols})]
+                      specs)
+     :constraint-plan (row-constraints/constraint-plan db table-name)
+     :update-evaluator (delay (conflict-update-evaluator db plan))}))
 
-             (or (string? existing) (contains? affected-existing existing))
-             (cardinality-violation!)
+(defn- entries-for [attrs specs]
+  (into [] (keep (fn [{:keys [cols name]}]
+                   (some-> (arbiter-entry attrs cols) (assoc :name name))))
+        specs))
 
-             :else
-             (let [old-map (assoc (or (get effective-rows existing)
-                                      (conflict-row-map txdb existing))
-                                  :db/id existing)]
-               (if-let [{:keys [ops row-after]}
-                        (@update-evaluator attrs old-map set-params)]
-                 (let [post-entries (entries-for row-after unique-specs)
-                       _ (validate-conflict-row-constraints!
-                          txdb table-name row-after constraint-plan
-                          (assoc effective-rows existing row-after) false)
-                       _ (doseq [entry post-entries
-                                 :let [other (matching-current
-                                              key->ref effective-rows entry)]
-                                 :when (and other (not= existing other))]
-                           (conflict-unique-violation! table-name entry))
-                       ;; Only previous mutations populate key->ref. The
-                       ;; cardinality check above rules out an earlier
-                       ;; mutation of this target in the same command.
-                       with-post (reduce #(assoc %1 (:key %2) existing)
-                                         key->ref post-entries)]
-                   (-> result
-                       (update :tx-data into ops)
-                       (update :row-refs conj existing)
-                       (update :affected inc)
-                       (update :mutated-rows conj row-after)
-                       (assoc :key->ref with-post)
-                       (update :affected-existing conj existing)
-                       (assoc-in [:effective-rows existing] row-after)))
-                 result)))
+(defn- matching-current [lookup key->ref effective-rows {:keys [cols values key]}]
+  (or (get key->ref key)
+      (when-let [eid (lookup cols values)]
+        (if-let [effective (get effective-rows eid)]
+          (when (= key (:key (arbiter-entry effective cols))) eid)
+          eid))))
 
-           :else
-           (let [_ (doseq [entry all-entries
-                           :let [other (matching-current
-                                        key->ref effective-rows entry)]
-                           :when other]
-                     (conflict-unique-violation! table-name entry))
-                 tempid (str (gensym "upsert-"))
-                 clean-attrs (if (:preserve-nulls? plan)
-                               attrs
-                               (into {} (remove (comp nil? val)) attrs))
-                 inserted-entries all-entries]
-             (-> result
-                 (update :tx-data conj (assoc clean-attrs :db/id tempid))
-                 (update :row-refs conj tempid)
-                 (update :affected inc)
-                 (update :mutated-rows conj attrs)
-                 (assoc-in [:effective-rows tempid] attrs)
-                 (update :key->ref
-                         #(reduce (fn [m entry] (assoc m (:key entry) tempid))
-                                  % inserted-entries)))))))
-     (assoc (or initial
-                {:tx-data []
-                 :row-refs []
-                 :affected 0
-                 :mutated-rows []
-                 :key->ref {}
-                 :affected-existing #{}
-                 :effective-rows {}})
-            ::conflict-context {:lookup lookup :update-evaluator update-evaluator
-                                :unique-specs unique-specs
-                                :constraint-plan constraint-plan})
-     row-attrs)))
+(defn- apply-conflict-candidate
+  [{txdb :db :keys [unique-specs constraint-plan lookup update-evaluator]}
+   {:keys [table-name do-nothing?] :as plan}
+   {:keys [key->ref affected-existing effective-rows] :as result}
+   attrs set-params existing]
+  (cond
+    existing
+    (cond
+      do-nothing? result
+
+      (or (string? existing) (contains? affected-existing existing))
+      (cardinality-violation!)
+
+      :else
+      (let [old-map (assoc (or (get effective-rows existing)
+                               (conflict-row-map txdb existing))
+                           :db/id existing)]
+        (if-let [{:keys [ops row-after]}
+                 (@update-evaluator attrs old-map set-params)]
+          (let [post-entries (entries-for row-after unique-specs)
+                _ (validate-conflict-row-constraints!
+                   txdb table-name row-after constraint-plan
+                   (assoc effective-rows existing row-after) false)
+                _ (doseq [entry post-entries
+                          :let [other (matching-current lookup
+                                                        key->ref effective-rows entry)]
+                          :when (and other (not= existing other))]
+                    (conflict-unique-violation! table-name entry))
+                ;; Only previous mutations populate key->ref. The
+                ;; cardinality check above rules out an earlier
+                ;; mutation of this target in the same command.
+                with-post (reduce #(assoc %1 (:key %2) existing)
+                                  key->ref post-entries)]
+            (-> result
+                (update :tx-data into ops)
+                (update :row-refs conj existing)
+                (update :affected inc)
+                (update :mutated-rows conj row-after)
+                (assoc :key->ref with-post)
+                (update :affected-existing conj existing)
+                (assoc-in [:effective-rows existing] row-after)))
+          result)))
+
+    :else
+    (let [all-entries (entries-for attrs unique-specs)
+          _ (doseq [entry all-entries
+                    :let [other (matching-current lookup
+                                                  key->ref effective-rows entry)]
+                    :when other]
+              (conflict-unique-violation! table-name entry))
+          tempid (str (gensym "upsert-"))
+          clean-attrs (if (:preserve-nulls? plan)
+                        attrs
+                        (into {} (remove (comp nil? val)) attrs))]
+      (-> result
+          (update :tx-data conj (assoc clean-attrs :db/id tempid))
+          (update :row-refs conj tempid)
+          (update :affected inc)
+          (update :mutated-rows conj attrs)
+          (assoc-in [:effective-rows tempid] attrs)
+          (update :key->ref
+                  #(reduce (fn [m entry] (assoc m (:key entry) tempid))
+                           % all-entries))))))
+
+(def ^:private empty-conflict-result
+  {:tx-data [] :row-refs [] :affected 0 :mutated-rows []
+   :key->ref {} :affected-existing #{} :effective-rows {}})
+
+(defn- conflict-step
+  [context plan state raw-attrs set-params lock-target]
+  (let [{:keys [db constraint-plan]} context
+        attrs (:attrs (materialize-conflict-defaults db raw-attrs constraint-plan (:schema db)))]
+    (validate-conflict-row-constraints!
+     db (:table-name plan) attrs constraint-plan (:effective-rows state) false)
+    ;; Retry only the index probe. Source expressions, defaults and BEFORE
+    ;; triggers have already run. WHERE and SET run after ownership is settled.
+    (loop [{:keys [db arbiter-specs lookup] :as context} context]
+      (let [existing (some #(matching-current lookup (:key->ref state) (:effective-rows state) %)
+                           (entries-for attrs arbiter-specs))
+            newer (when (and lock-target (integer? existing) (not (:do-nothing? plan)))
+                    (lock-target db existing))]
+        (if newer
+          (recur (conflict-context newer plan))
+          (assoc (apply-conflict-candidate context plan state attrs set-params existing)
+                 ::conflict-context context))))))
 
 (defn- on-conflict-result
   [row-attrs row-count returning plan]
@@ -9927,14 +9927,18 @@
         affected (atom 0)
         set-params (:set-params plan)
         runtime-plan (or (:runtime-plan plan) plan)
-        candidate-step (fn [txdb state candidate runtime-set-params]
-                         (reduce-on-conflict
-                          txdb [candidate] runtime-set-params
-                          (assoc runtime-plan :preserve-nulls? true) state))
+        candidate-plan (assoc runtime-plan :preserve-nulls? true)
+        candidate-step (fn [db state candidate runtime-set-params lock-target]
+                         (conflict-step (or (::conflict-context state)
+                                            (conflict-context db candidate-plan))
+                                        candidate-plan (or state empty-conflict-result)
+                                        candidate runtime-set-params lock-target))
         tx-fn (fn [txdb row-attrs set-params]
                 (reset! row-refs [])
                 (reset! affected 0)
-                (let [result (reduce-on-conflict txdb row-attrs set-params runtime-plan)]
+                (let [context (conflict-context txdb runtime-plan)
+                      result (reduce #(conflict-step context runtime-plan %1 %2 set-params nil)
+                                     empty-conflict-result row-attrs)]
                   (doseq [row (:mutated-rows result)]
                     (validate-conflict-row-constraints!
                      txdb (:table-name runtime-plan) row

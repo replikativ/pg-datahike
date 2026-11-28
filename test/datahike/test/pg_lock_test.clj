@@ -49,6 +49,7 @@
 (defn- ex [handler sql]
   (let [^PgWireServer$QueryResult r (.execute handler sql)]
     {:err (.error r)
+     :sqlstate (.sqlstate r)
      :rows (vec (map vec (.rows r)))
      :tag (.commandTag r)}))
 
@@ -231,3 +232,89 @@
         (is (= #{1} (ids r))))
       (ex s2 "COMMIT")
       (ex s1 "COMMIT"))))
+
+(deftest upsert-holds-conflict-target-until-transaction-end
+  (with-open [holder (mk-session)
+              peer (mk-session)]
+    (is (nil? (:err (ex holder "CREATE TABLE lockprobe(id int PRIMARY KEY, v int)"))))
+    (is (nil? (:err (ex holder "INSERT INTO lockprobe VALUES (1,1)"))))
+    (doseq [[action returning locks?]
+            [["DO NOTHING" [] false]
+             ["DO UPDATE SET v=excluded.v WHERE false" [] true]
+             ["DO UPDATE SET v=excluded.v WHERE true" [["1"]] true]]]
+      (testing action
+        (let [probe "SELECT id FROM lockprobe WHERE id=1 FOR UPDATE NOWAIT"]
+          (is (nil? (:err (ex holder "BEGIN"))))
+          (let [r (ex holder (str "INSERT INTO lockprobe VALUES (1,2) ON CONFLICT(id) "
+                                  action " RETURNING id"))]
+            (is (nil? (:err r)))
+            (is (= returning (:rows r))))
+          (is (nil? (:err (ex peer "BEGIN"))))
+          (let [r (ex peer probe)]
+            (if locks?
+              (is (= "55P03" (:sqlstate r)))
+              (is (= [["1"]] (:rows r)))))
+          (ex peer "ROLLBACK")
+          (ex holder "ROLLBACK")
+          (is (nil? (:err (ex peer "BEGIN"))))
+          (is (= [["1"]] (:rows (ex peer probe))))
+          (ex peer "ROLLBACK"))))))
+
+(deftest upsert-rechecks-the-conflict-key-after-a-writer-commits
+  (with-open [holder (mk-session)
+              peer (mk-session)]
+    (is (nil? (:err (ex holder "CREATE TABLE recheck(k int PRIMARY KEY, v int, ticket serial)"))))
+    (doseq [[holder-sql expected]
+            [["UPDATE recheck SET v=3 WHERE k=1" [["1" "8"]]]
+             ["UPDATE recheck SET k=2 WHERE k=1" [["1" "8"] ["2" "1"]]]
+             ["DELETE FROM recheck WHERE k=1" [["1" "8"]]]]]
+      (testing holder-sql
+        (ex holder "DELETE FROM recheck")
+        (ex holder "INSERT INTO recheck(k,v,ticket) VALUES(1,1,0)")
+        (ex holder "BEGIN")
+        (is (nil? (:err (ex holder holder-sql))))
+        (ex peer "BEGIN")
+        (let [waiting (promise)
+              acquire @#'pg/acquire-lock!]
+          (with-redefs-fn
+            {#'pg/acquire-lock!
+             (fn [& args]
+               (let [result (apply acquire args)]
+                 (when (= :conflict result) (deliver waiting true))
+                 result))}
+            (fn []
+              (let [upsert (future (ex peer (str "INSERT INTO recheck(k,v) VALUES(1,8) ON CONFLICT(k) "
+                                                 "DO UPDATE SET v=excluded.v WHERE recheck.v=3 RETURNING v")))]
+                (is (= true (deref waiting 3000 :timeout)))
+                (is (= "COMMIT" (:tag (ex holder "COMMIT"))))
+                (is (= [["8"]] (:rows (deref upsert 3000 {}))))
+                (is (= "COMMIT" (:tag (ex peer "COMMIT"))))
+                (is (= expected (:rows (ex holder "SELECT k,v FROM recheck ORDER BY k"))))))))))
+    ;; Each source row reserved its omitted default exactly once, even when
+    ;; the locked target vanished and arbitration switched to insertion.
+    (is (= [["3"]] (:rows (ex peer "SELECT lastval()"))))))
+
+(deftest lock-identity-survives-projection-and-alias
+  (with-open [holder (mk-session)
+              peer (mk-session)]
+    (ex holder "BEGIN")
+    (is (= [["one"]] (:rows (ex holder "SELECT x.name FROM t AS x WHERE x.id=1 FOR UPDATE"))))
+    (ex peer "BEGIN")
+    (is (= [["two"] ["three"]]
+           (:rows (ex peer "SELECT name FROM t ORDER BY id FOR UPDATE SKIP LOCKED"))))
+    (ex peer "ROLLBACK")
+    (ex holder "ROLLBACK")))
+
+(deftest upsert-preserves-repeatable-read-snapshot
+  (with-open [holder (mk-session)
+              peer (mk-session)]
+    (ex holder "CREATE TABLE repeatable(k int PRIMARY KEY, v int)")
+    (ex holder "INSERT INTO repeatable VALUES(1,1)")
+    (ex peer "BEGIN ISOLATION LEVEL REPEATABLE READ")
+    (is (= [["1"]] (:rows (ex peer "SELECT v FROM repeatable WHERE k=1"))))
+    (ex holder "BEGIN")
+    (is (= "UPDATE 1" (:tag (ex holder "UPDATE repeatable SET v=3 WHERE k=1"))))
+    (is (= "COMMIT" (:tag (ex holder "COMMIT"))))
+    (is (= "40001" (:sqlstate (ex peer (str "INSERT INTO repeatable VALUES(1,8) "
+                                            "ON CONFLICT(k) DO UPDATE SET v=excluded.v")))))
+    (ex peer "ROLLBACK")))
