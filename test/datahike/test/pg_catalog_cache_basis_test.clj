@@ -436,3 +436,30 @@
           (run owner "DROP TABLE prices")
           (is (= "42P01" (.-sqlstate (.execute peer "SELECT n FROM prices"))))
           (run owner "DROP TABLE pg_temp.prices"))))))
+
+(deftest qualified-reads-and-writes-keep-their-resolved-relation
+  (with-db
+    (fn [conn]
+      (with-open [^PgWireServer$QueryHandler owner (pg/make-query-handler conn)
+                  ^PgWireServer$QueryHandler peer (pg/make-query-handler conn)]
+        (let [run (fn [^PgWireServer$QueryHandler h sql]
+                    (let [r (.execute h sql)]
+                      (is (nil? (.error r)) (.error r))
+                      (mapv vec (.rows r))))
+              read-sql "SELECT n FROM prices ORDER BY n"]
+          (run peer "CREATE TABLE prices(n numeric(6,1))")
+          (run peer "INSERT INTO prices VALUES(1.234)")
+          (run owner "CREATE TEMP TABLE prices(n numeric(6,2))")
+          (run owner "INSERT INTO prices VALUES(2.345)")
+          (run owner "INSERT INTO public.prices VALUES(3.456)")
+          (is (= [["1.2"] ["3.5"]] (run peer read-sql)))
+          (is (= [["2.35"]] (run owner read-sql)))
+          (is (= [["1.2" "2.35"] ["3.5" "2.35"]]
+                 (run owner (str "SELECT p.n,t.n FROM public.prices p "
+                                 "CROSS JOIN pg_temp.prices t ORDER BY p.n"))))
+          (run owner "SET search_path TO public, pg_temp")
+          (is (= [["1.2"] ["3.5"]] (run owner read-sql)))
+          (run owner "UPDATE pg_temp.prices SET n=4.567")
+          (is (= [["4.57"]] (run owner "SELECT n FROM pg_temp.prices")))
+          (run owner "DELETE FROM public.prices WHERE n=3.5")
+          (is (= [["1.2"]] (run peer read-sql))))))))
