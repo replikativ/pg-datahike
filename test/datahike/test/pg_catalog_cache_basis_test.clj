@@ -408,3 +408,31 @@
             (is (= typmod (:pg/typmod (column before))))
             (is (= 1.24M (stmt/coerce-insert-value 1.239M :prices/n
                                                    (dbi/-schema before) before (column before))))))))))
+
+(deftest drop-table-resolves-the-session-namespace-before-removing-data
+  (with-db
+    (fn [conn]
+      (with-open [^PgWireServer$QueryHandler owner (pg/make-query-handler conn)
+                  ^PgWireServer$QueryHandler peer (pg/make-query-handler conn)]
+        (let [run (fn [^PgWireServer$QueryHandler h sql]
+                    (let [r (.execute h sql)]
+                      (is (nil? (.error r)) (.error r))
+                      (mapv vec (.rows r))))]
+          (run peer "CREATE TABLE prices(n int)")
+          (run peer "INSERT INTO prices VALUES(7)")
+          (run owner "CREATE TEMP TABLE prices(n int)")
+          (run owner "DROP TABLE PRICES")
+          (is (= [["7"]] (run peer "SELECT n FROM prices")))
+          (is (= [["7"]] (run owner "SELECT n FROM prices")))
+          (run owner "CREATE TEMP TABLE prices(n int)")
+          (run owner "INSERT INTO prices VALUES(9)")
+          (run owner "DROP TABLE public.prices")
+          (is (= [["9"]] (run owner "SELECT n FROM prices")))
+          (is (= "42P01" (.-sqlstate (.execute peer "SELECT n FROM prices"))))
+          (run owner "DROP TABLE pg_temp.prices")
+          (run peer "CREATE TABLE prices(n int)")
+          (run owner "CREATE TEMP TABLE prices(n int)")
+          (run owner "SET search_path TO public, pg_temp")
+          (run owner "DROP TABLE prices")
+          (is (= "42P01" (.-sqlstate (.execute peer "SELECT n FROM prices"))))
+          (run owner "DROP TABLE pg_temp.prices"))))))

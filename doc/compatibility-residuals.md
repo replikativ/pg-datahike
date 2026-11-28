@@ -284,6 +284,27 @@ modules, with 50 and 24 source-defined methods. Authentication and TLS
 need separately provisioned evidence.
 [Manifest and runner](../test/integration/asyncpg/expected-failures.txt)
 
+## Session temporary tables and permanent namesakes
+
+A two-session handler replay on the #440 branch created a permanent table,
+inserted 1, then created a temporary namesake and inserted 2. In the owner
+session, an explicit INSERT of 3 into the public table succeeded. The peer
+still read only 1, and the owner read 2 and 3 from the temporary table.
+Setting search_path to public, pg_temp also left unqualified reads pointed
+at the temporary table. An uppercase unqualified DROP can remove the
+permanent relation. Applications that reuse permanent relation names for
+temporary tables should use distinct names until the namespace work lands.
+
+Track this against PostgreSQL's namespace lookup in catalog/namespace.c.
+Each table reference needs its own resolved storage identity, including
+when a join or INSERT SELECT names both tables. The session mapping and
+search path must participate in plan reuse. Carry the target into execution
+for UPDATE and DELETE, whose predicates can be translated again. Verify
+implicit and explicit search paths, quoted and folded identifiers, simple
+and extended protocol, prepared statements across DDL, rollback of
+temporary DDL, and visibility from a second session. Compare the full
+upstream varchar regression using its test_setup permanent table.
+
 ## Next verification work
 
 1. Continue Odoo base and accounting checks past index setup. Pair

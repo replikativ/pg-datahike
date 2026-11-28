@@ -14411,7 +14411,16 @@
       (transact-recorded! conn tx-data))))
 
 (defn- resolve-drop-table [db table schema if-exists?]
-  (let [object (ddl-table-object db table schema)
+  (let [temp (get (some-> regoid/*temp-tables* deref) table)
+        path regoid/*search-path*
+        temp-first? (and temp (nil? schema)
+                         (or (not (some #{"pg_temp"} path))
+                             (not (binding [regoid/*search-path* (take-while #(not= "pg_temp" %) path)]
+                                    (or (ddl-table-object db table nil)
+                                        (and (public-relation-fallback? table nil)
+                                             (table-exists? db table)))))))
+        table (if (and temp (or (= "pg_temp" schema) temp-first?)) temp table)
+        object (ddl-table-object db table schema)
         public? (public-relation-fallback? table schema)]
     (cond
       (and public? (not *dropping-matview*) (matview-entity db table))
@@ -15679,7 +15688,8 @@
     ;; Preserve the ordinary parser's schema identity and deferred values for
     ;; sessions with no temp namespace. Rewriting is only needed once a temp
     ;; table exists or for the CREATE that introduces one.
-    (let [parsed (if (or (seq mapping) (:temp? parsed))
+    (let [parsed (if (and (not= :ddl-drop (:type parsed))
+                          (or (seq mapping) (:temp? parsed)))
                    (physicalize-temp-parse parsed temp-tables session-id db)
                    parsed)]
       ;; Metadata stamping creates a fresh map even on a parse-LRU hit. Keep
