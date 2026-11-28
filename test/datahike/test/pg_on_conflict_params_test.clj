@@ -363,8 +363,8 @@
   (testing "an UNKNOWN parameter takes its BIGINT target type through ON CONFLICT"
     ;; node-postgres sends unspecified parameter OIDs. pgjdbc's Types/OTHER
     ;; requests the same behavior; setString instead declares VARCHAR, which
-    ;; PostgreSQL rejects for a direct BIGINT assignment. The re-coercion pass
-    ;; must reach the rows the ON CONFLICT tx-fn receives.
+    ;; PostgreSQL rejects for a direct BIGINT assignment. The conflict lookup and stored rows
+    ;; must both use the BIGINT value.
     (with-open [c (open)]
       (ddl! c "CREATE TABLE ctr (id BIGINT PRIMARY KEY, n BIGINT)")
       (with-open [ps (.prepareStatement
@@ -407,3 +407,14 @@
         (.setString ps 1 "a") (.executeUpdate ps)
         (.setString ps 1 "b") (.executeUpdate ps))
       (is (= [[1 "a"] [2 "b"]] (rows c "SELECT id, title FROM note ORDER BY id"))))))
+
+(deftest prepared-invalid-json-precedes-sequence-defaults
+  (with-open [c (open "&prepareThreshold=1")]
+    (ddl! c "CREATE TABLE typed_input(id serial PRIMARY KEY, payload jsonb)")
+    (with-open [ps (.prepareStatement c (str "INSERT INTO typed_input(payload) VALUES (?), (?) "
+                                             "ON CONFLICT(id) DO NOTHING"))]
+      (.setObject ps 1 "{}" java.sql.Types/OTHER)
+      (.setObject ps 2 "{bad" java.sql.Types/OTHER)
+      (let [failure (try (.executeUpdate ps) nil (catch java.sql.SQLException e e))]
+        (is (= "22P02" (some-> failure .getSQLState)))))
+    (is (= [[1]] (rows c "SELECT nextval('typed_input_id_seq')")))))

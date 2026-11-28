@@ -6389,57 +6389,21 @@
            (or (:enriched-db parsed)
                (get-in parsed [:insert-source :source :enriched-db])))))
 
-(defn- coerce-insert-tx-data
-  "After ParamRef substitution, an INSERT's `:tx-data` entity maps may
-   still hold the raw wire value for any parameter the client sent
-   untyped (text format) — e.g. node-postgres binds `$1` = the string
-   \"270\" for an integer column. translate-insert ran coerce-insert-value
-   at parse time, but a ParamRef placeholder passes through unchanged, so
-   the string was never narrowed to the column's `:db/valueType` and
-   Datahike rejects it (\"invalid input syntax for column …\"). Re-run
-   coerce-insert-value now that the concrete value is known.
-
-   coerce-insert-value is idempotent on already-typed values (literals
-   coerced at parse time stay put), so this is safe to apply to every
-   attribute.
-
-   NULL keys stay present until row validation distinguishes explicit NULL
-   from omitted/defaulted columns and removes them before storage.
-
-   Row maps handed to a `:db.fn/call` tx-fn as ARGUMENTS get the same
-   treatment: translate-insert passes its payload that way (the ON
-   CONFLICT upsert fn, the unique-check wrapper) precisely so the
-   Execute-time passes can reach it, and those rows are the ones the
-   transactor asserts."
-  [parsed schema & [db]]
-  (if (and (= :insert (:type parsed)) (seq (:tx-data parsed)))
-    (let [coerce-entity
-          (fn [entry]
-            (if (map? entry)
-              (reduce-kv
-               (fn [m attr v]
-                 (cond
-                   (= :db/id attr)   (assoc m attr v)
-                   (not (keyword? attr)) (assoc m attr v)
-                   (nil? v)          (assoc m attr nil)
-                   ;; Preserve false and explicit NULL through row validation.
-                   :else (let [c (#'stmt/coerce-insert-value v attr schema db)]
-                           (assoc m attr c))))
-               {} entry)
-              entry))
-          coerce-entry
-          (fn [entry]
-            (cond
-              (map? entry) (coerce-entity entry)
-              (and (vector? entry) (= :db.fn/call (first entry)) (> (count entry) 2))
-              (into (subvec entry 0 2)
-                    (map (fn [arg]
-                           (if (vector? arg) (mapv coerce-entity arg) arg)))
-                    (subvec entry 2))
-              :else entry))]
-      (cond-> (update parsed :tx-data #(mapv coerce-entry %))
-        (contains? parsed :insert-candidates)
-        (update :insert-candidates #(mapv coerce-entity %))))
+(defn- coerce-bound-insert-candidates
+  "Check all supplied input values before the first sequence or row trigger
+   runs. Candidate preparation builds the writer operations from these rows."
+  [parsed schema db]
+  (if (and (= :insert (:type parsed)) (seq (:insert-candidates parsed)))
+    (let [input-types (:input-types (row-constraint-plan db (:table parsed)))
+          coerce-row (fn [row]
+                       (reduce-kv
+                        (fn [attrs attr value]
+                          (if (or (= :db/id attr) (not (keyword? attr)) (nil? value))
+                            attrs
+                            (assoc attrs attr (stmt/coerce-insert-value value attr schema db
+                                                                        (get input-types attr)))))
+                        row row))]
+      (update parsed :insert-candidates #(mapv coerce-row %)))
     parsed))
 
 (declare session-nextval! restore-local-sequence-reservations!)
@@ -16726,16 +16690,8 @@
                                                            :declared-param-oids
                                                            (:declared-param-oids cached)))
                                                   cached)]
-                                   ;; Re-coerce INSERT values after ParamRef
-                                   ;; substitution so untyped text params
-                                   ;; (e.g. node-postgres "270" → int column)
-                                   ;; narrow to the column's :db/valueType.
-                                   ;; `db` lets coerce-insert-value resolve
-                                   ;; :pg/type; without it a parameterised
-                                   ;; INSERT into a jsonb column skipped
-                                   ;; canonicalization.
                                      (retain-select-shape-plan
-                                      (coerce-insert-tx-data
+                                      (coerce-bound-insert-candidates
                                        (resolve-param-refs cached bound) schema db)
                                       cached))
                                    cached)})
@@ -16802,11 +16758,6 @@
                                            ;; *cached-bound* — carry the values
                                            ;; to the dispatch arms below, exactly
                                            ;; as executePrepared's binding does.
-                                           ;; SELECT is fully resolved by the
-                                           ;; substitution above. :insert never
-                                           ;; reaches here (own templater), so
-                                           ;; skipping coerce-insert-tx-data —
-                                           ;; :insert-gated — is a no-op.
                                            :bound (when (not= :select (:type p))
                                                     bound)}))))
                                   {:parsed (let [p (parse-session-sql sql schema db
