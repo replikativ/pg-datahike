@@ -15686,14 +15686,22 @@
       (:temp? parsed) (assoc :temp-logical-name logical)
       new-temp? (assoc :new-temp-mapping? true))))
 
+(def ^:private session-column-type-cache (pg-cache/bounded-cache 64))
+
 (defn- session-column-types [db mapping]
+  ;; Temporary metadata is deliberately outside the shared catalog basis.
+  ;; Parse and repeated Bind token checks can reuse it for this exact snapshot.
   (when (seq mapping)
-    (let [owned (set (vals mapping))]
-      (into {}
-            (keep (fn [attr]
-                    (when (and (qualified-keyword? attr) (contains? owned (namespace attr)))
-                      [attr (d/pull db '[:pg/type :pg/typmod :pg/array-elem :pg/array-ndim] attr)])))
-            (keys (dbi/-schema db))))))
+    (let [key [(pg-cache/identity-key db) mapping]]
+      (or (.get ^java.util.Map session-column-type-cache key)
+          (let [owned (set (vals mapping))
+                columns (into {}
+                              (keep (fn [attr]
+                                      (when (and (qualified-keyword? attr) (contains? owned (namespace attr)))
+                                        [attr (d/pull db '[:pg/type :pg/typmod :pg/array-elem :pg/array-ndim] attr)])))
+                              (keys (dbi/-schema db)))]
+            (.put ^java.util.Map session-column-type-cache key columns)
+            columns)))))
 
 (defn- parse-session-sql [sql schema db temp-tables session-id]
   (let [mapping @temp-tables
