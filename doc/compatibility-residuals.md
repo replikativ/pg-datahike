@@ -152,6 +152,30 @@ INDEX. The same predicates in SELECT return the expected rows. Compare
 the app's index to `aggregates.sql` at line 427, and the inherited
 nullability changes to `inherit.sql` starting at line 827.
 
+### Concurrent upserts
+
+In a SQL transaction, `ON CONFLICT DO UPDATE` locks an existing target
+before evaluating its predicate. A false predicate retains the lock through
+transaction end. `DO NOTHING` skips that row lock. Two-session tests check
+the same physical row through UPDATE, DELETE, and a locking SELECT whose
+projection omits the key.
+
+Under READ COMMITTED, a writer can change the predicate, move the key,
+or delete the target while the upsert waits. The executor can retry the
+first candidate against the new committed state when the transaction has
+no buffered writes. Expressions that read other tables retain their statement
+snapshot, and the proposed row keeps its sequence defaults.
+A later candidate or a transaction with buffered writes can still receive
+40001. Stronger isolation can also reject an unrelated intervening write.
+Blocking SELECT on a contended row still reports a lock error. Arbitration
+of concurrent inserts of a previously absent key is
+a separate gap. Embedded autocommit uses a separate execution path.
+
+The inner upsert and subsequent SELECT from PostgreSQL 18.6's
+`insert-conflict-do-update-3.spec` produce the expected final rows in
+this case. The complete isolation test also reads the original statement
+snapshot through a data-modifying CTE, which the adapter rejects.
+
 ### Ordinary partial indexes
 
 The Odoo `ir_ui_view` non-null predicate and the two device-log boolean

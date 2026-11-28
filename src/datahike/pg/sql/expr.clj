@@ -6145,33 +6145,32 @@
       visible-indices)))
 
 (defn apply-compound-projections
-  "Evaluate deferred SELECT projection forms and remove their hidden inputs.
-
-   Shared by the normal SELECT executor and INSERT ... SELECT, which must
-   consume the same visible row shape. Returns [rows aliases]."
-  [results aliases query in-args compound-exprs]
-  (if (seq compound-exprs)
-    ;; The shared `row-bindings`, not a fourth private copy of it.
-    (let [tick! (params/cancellation-ticker)
-          row-bindings #(row-bindings query in-args %)
-          new-results
-          (mapv (fn [row]
-                  (tick!)
-                  (let [rv (if (sequential? row) (vec row) [row])
-                        binds (row-bindings row)]
-                    (reduce (fn [r {:keys [form slots]}]
-                              (let [b (reduce (fn [m [sym idx]]
-                                                (assoc m sym (nth r idx nil)))
-                                              binds slots)
-                                    val (interpret-form form b)]
-                                (conj r (if (= :__null__ val) nil val))))
-                            rv compound-exprs)))
-                results)
-          new-aliases (into (vec aliases) (map :alias compound-exprs))
-          visible-indices (compound-projection-indices new-aliases compound-exprs)]
-      [(mapv (fn [row] (tick!) (mapv #(nth row %) visible-indices)) new-results)
-       (mapv #(nth new-aliases %) visible-indices)])
-    [results aliases]))
+  "Project visible columns and compound expressions in SELECT-list order.
+   INSERT sources can defer evaluating each expression until its candidate
+   is consumed, preserving sequence and error order across input rows."
+  ([results aliases query in-args compound-exprs]
+   (apply-compound-projections results aliases query in-args compound-exprs false))
+  ([results aliases query in-args compound-exprs defer?]
+   (if (seq compound-exprs)
+     (let [tick! (params/cancellation-ticker)
+           new-aliases (into (vec aliases) (map :alias compound-exprs))
+           visible (compound-projection-indices new-aliases compound-exprs)
+           project (fn [row]
+                     (tick!)
+                     (let [rv (if (sequential? row) (vec row) [row])
+                           bindings (row-bindings query in-args rv)
+                           values (reduce
+                                   (fn [r {:keys [form slots]}]
+                                     (let [b (reduce (fn [m [sym idx]] (assoc m sym (nth r idx nil)))
+                                                     bindings slots)]
+                                       (conj r (if defer?
+                                                 {:fn :projection :projection-fn #(interpret-form form b) :args []}
+                                                 (let [v (interpret-form form b)]
+                                                   (when-not (= :__null__ v) v))))))
+                                   rv compound-exprs)]
+                       (mapv #(nth values %) visible)))]
+       [((if defer? map mapv) project results) (mapv #(nth new-aliases %) visible)])
+     [results aliases])))
 
 (defn- run-subquery-leaf
   [p db]

@@ -50,7 +50,9 @@
   (testing "DISCARD ALL releases FOR UPDATE locks so another session can acquire"
     (let [h1 (pg/make-query-handler *conn*)
           h2 (pg/make-query-handler *conn*)]
-      ;; h1 acquires a lock on id=1
+      ;; This adapter also accepts DISCARD ALL inside a transaction.
+      ;; Acquire a transaction-scoped row lock to exercise its cleanup.
+      (is (= "BEGIN" (:tag (ex h1 "BEGIN"))))
       (is (nil? (:err (ex h1 "SELECT t.id FROM t WHERE t.id = 1 FOR UPDATE NOWAIT"))))
       ;; h2 sees the conflict
       (is (re-find #"(?i)lock" (:err (ex h2 "SELECT t.id FROM t WHERE t.id = 1 FOR UPDATE NOWAIT"))))
