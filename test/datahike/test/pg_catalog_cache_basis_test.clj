@@ -457,9 +457,52 @@
           (is (= [["1.2" "2.35"] ["3.5" "2.35"]]
                  (run owner (str "SELECT p.n,t.n FROM public.prices p "
                                  "CROSS JOIN pg_temp.prices t ORDER BY p.n"))))
+          (run owner "WITH prices AS (SELECT 1 AS v) UPDATE prices SET n=2.45")
+          (is (= [["2.45"]] (run owner read-sql)))
+          (is (= [["1.2"] ["3.5"]] (run peer read-sql)))
           (run owner "SET search_path TO public, pg_temp")
           (is (= [["1.2"] ["3.5"]] (run owner read-sql)))
           (run owner "UPDATE pg_temp.prices SET n=4.567")
           (is (= [["4.57"]] (run owner "SELECT n FROM pg_temp.prices")))
           (run owner "DELETE FROM public.prices WHERE n=3.5")
           (is (= [["1.2"]] (run peer read-sql))))))))
+
+(deftest qualified-upsert-can-read-a-temporary-namesake
+  (with-db
+    (fn [conn]
+      (with-open [^PgWireServer$QueryHandler h (pg/make-query-handler conn)]
+        (let [run (fn [sql]
+                    (let [r (.execute h sql)]
+                      (is (nil? (.error r)) (.error r))
+                      (mapv vec (.rows r))))]
+          (run "CREATE TABLE items(id int PRIMARY KEY, n int)")
+          (run "INSERT INTO items VALUES(1,10)")
+          (run "CREATE TEMP TABLE items(id int PRIMARY KEY, n int)")
+          (run "INSERT INTO items VALUES(1,20),(2,30)")
+          (run (str "INSERT INTO public.items SELECT id,n FROM pg_temp.items "
+                    "ON CONFLICT(id) DO UPDATE SET n=excluded.n + 1"))
+          (is (= [["1" "21"] ["2" "30"]]
+                 (run "SELECT id,n FROM public.items ORDER BY id")))
+          (is (= [["1" "20"] ["2" "30"]]
+                 (run "SELECT id,n FROM items ORDER BY id"))))))))
+
+(deftest temporary-input-types-invalidate-cached-values
+  (with-db
+    (fn [conn]
+      (with-open [^PgWireServer$QueryHandler h (pg/make-query-handler conn)]
+        (let [run (fn [sql]
+                    (let [r (.execute h sql)]
+                      (is (nil? (.error r)) (.error r))
+                      (mapv vec (.rows r))))
+              insert "INSERT INTO prices VALUES(1.239) RETURNING n::text"]
+          (run "CREATE TEMP TABLE prices(n numeric(6,1))")
+          (is (= [["1.2"]] (run insert)))
+          (let [attr (first (filter #(and (qualified-keyword? %)
+                                          (str/starts-with? (namespace %) "__dh_pg_temp_")
+                                          (= "n" (name %)))
+                                    (keys (dbi/-schema @conn))))
+                token (.planCacheToken h)]
+            (d/transact conn [[:db/add [:db/ident attr] :pg/typmod
+                               (inc (:pg/typmod (d/entity @conn attr)))]])
+            (is (not= token (.planCacheToken h)))
+            (is (= [["1.24"]] (run insert)))))))))

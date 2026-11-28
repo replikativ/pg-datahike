@@ -29,6 +29,7 @@
   (:require [clojure.string :as str]
             [datahike.api :as d]
             [datahike.db.interface :as dbi]
+            [datahike.pg.catalog.basis :as catalog-basis]
             [datahike.pg.catalog.objects :as catalog-objects]
             [datahike.pg.errors :as errors]
             [datahike.pg.schema :as pgs]
@@ -406,7 +407,8 @@
          db params/*parse-db*
          temp? (and (or (nil? schema) (= "pg_temp" schema))
                     (contains? params/*temp-table-map* name))
-         path (or (some-> params/*session-state* deref :search-path) ["$user" "public"])
+         path (or (:search-path params/*session-relations*) (some-> params/*session-state* deref :search-path) ["$user" "public"])
+         temp-storage (get-in params/*session-relations* [:tables name])
          virtual-catalog? (and (nil? schema) catalog-table? (catalog-table? name))
          public-storage (or (get logical->storage name)
                             (when-not (or (contains? storage-names name)
@@ -415,6 +417,9 @@
          storage
          (cond
            (or *physical-table-names?* temp?) name
+           (and params/*session-relations* (catalog-basis/temp-object-name? name)) nil
+           (= "pg_temp" schema) temp-storage
+           (and temp-storage (nil? schema) (not (some #{"pg_temp"} path))) temp-storage
            (= "public" schema) public-storage
            (system-relation-schema? schema)
            (when (and catalog-table?
@@ -427,14 +432,19 @@
            (or (when (and virtual-catalog? (not (some #{"pg_catalog"} path))) name)
                (some (fn [entry]
                        (let [entry (if (= "$user" entry) types/pg-role-name entry)]
-                         (or (get scoped [entry name])
+                         (or (when (= "pg_temp" entry) temp-storage)
+                             (get scoped [entry name])
                              (when (and virtual-catalog? (= "pg_catalog" entry)) name)
                              (when (and db (= "public" entry)
-                                        (catalog-objects/object-by-identity
-                                         db catalog-objects/pg-class-oid
-                                         catalog-objects/public-namespace-oid name))
+                                        (or (catalog-objects/object-by-identity
+                                             db catalog-objects/pg-class-oid
+                                             catalog-objects/public-namespace-oid name)
+                                            (and temp-storage public-storage
+                                                 (some (fn [k] (and (qualified-keyword? k)
+                                                                    (= public-storage (namespace k))))
+                                                       (keys (dbi/-schema db))))))
                                name))))
-                     (when (or virtual-catalog? (contains? nonpublic-names name)) path))
+                     (when (or temp-storage virtual-catalog? (contains? nonpublic-names name)) path))
                (when (some #{"public"} path) public-storage)))]
      (if storage
        storage

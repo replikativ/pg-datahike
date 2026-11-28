@@ -333,6 +333,13 @@
    SQL-facing relation and column resolution continues to use the logical one."
   {})
 
+(def ^:dynamic *session-relations*
+  "Namespace context for range variables, retained when a bound plan reparses nested SQL."
+  nil)
+
+(defn session-temp-tables []
+  (or (:tables *session-relations*) *temp-table-map*))
+
 (def ^:dynamic *cancel*
   "The current pgwire statement's cancellation token, or nil outside a
    cancellable execution. Translation-time work and nested queries use the

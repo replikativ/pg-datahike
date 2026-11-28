@@ -81,7 +81,7 @@
   (when (and *execution-inputs?* (instance? DB db) (instance? PlainSelect stmt)
              (every? (set names) ["pg_class" "pg_constraint"]) (every? tables names)
              (catalog/statement-stable-catalogs? names)
-             (not params/*nested-parse?*) (empty? params/*temp-table-map*)
+             (not params/*nested-parse?*) (empty? (params/session-temp-tables))
              (= :write (get-in db [:config :schema-flexibility]))
              (not-any? #(contains? (:schema db) %) projected-fields)
              (derived/plain-shape? stmt))
@@ -231,7 +231,7 @@
 
 (defn compile-input [stmt db names]
   (when (and *execution-inputs?* (instance? PlainSelect stmt)
-             (not params/*nested-parse?*) (empty? params/*temp-table-map*)
+             (not params/*nested-parse?*) (empty? (params/session-temp-tables))
              (derived/plain-shape? stmt))
     (let [names (set names)
           plan (when (builtin-input? db names)

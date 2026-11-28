@@ -783,3 +783,12 @@
         (is (= [["1"]] (mapv vec (.rows r)))))
       (is (= 1 @calls))
       (is (= [["1"]] (rows "SELECT n FROM t WHERE id=1"))))))
+
+(deftest temporary-serial-sequence-follows-its-namespace
+  (run "CREATE TABLE sequence_shadow(id serial)")
+  (run "CREATE TEMP TABLE sequence_shadow(id serial)")
+  (is (= [["1"]] (rows "SELECT nextval('sequence_shadow_id_seq')")))
+  (is (= [["1"]] (rows "SELECT nextval('public.sequence_shadow_id_seq')")))
+  (is (= [["2"]] (rows "SELECT nextval('pg_temp.sequence_shadow_id_seq')")))
+  (run "SET search_path TO public, pg_temp")
+  (is (= [["2"]] (rows "SELECT nextval('sequence_shadow_id_seq')"))))

@@ -3790,12 +3790,15 @@
               ;; list; PostgreSQL resolves an UPDATE's target to the
               ;; table regardless, so name it in a way a CTE cannot be
               ;; named -- schema-qualified.
-              shadowed? (and (:with-sql parsed)
-                             (re-find (re-pattern (str "(?i)\\bWITH\\s+(RECURSIVE\\s+)?"
-                                                       (java.util.regex.Pattern/quote target-name)
-                                                       "\\b"))
-                                      (:with-sql parsed)))
-              from-schema (or target-schema (when shadowed? "public"))
+              from-schema (or target-schema
+                              (when (:with-sql parsed)
+                                (if (catalog-basis/temp-object-name? table)
+                                  "pg_temp"
+                                  (or (some->> (catalog-objects/object-by-storage-name db table)
+                                               (catalog-objects/object-namespace-oid db)
+                                               (catalog-objects/namespace-by-oid db)
+                                               :datahike.pg.object/name)
+                                      "public"))))
               from-name (str (when from-schema (str (quoted from-schema) "."))
                              (quoted target-name))
               text (str (:with-sql parsed)
@@ -5444,8 +5447,20 @@
         sequence-addresses
         (first (reduce (fn [[addresses occupied] [column sequence-oid]]
                          (let [options (get (:identity-options parsed) column)
-                               name (identity-sequence-name db namespace-oid table-name column options occupied)
                                explicit? (some #(= :sequence-name (first %)) options)
+                               name (if (and (:temp-logical-name parsed) (not explicit?))
+                                      (let [logical (:temp-logical-name parsed)
+                                            prefix (subs table-name 0 (- (count table-name) (count logical)))]
+                                        ;; PostgreSQL clips the SQL identifier. The session prefix
+                                        ;; only distinguishes storage and consumes no identifier bytes.
+                                        (str prefix
+                                             (ddl/available-object-name
+                                              #(let [storage (str prefix %)]
+                                                 (or (contains? occupied storage)
+                                                     (catalog-objects/object-by-identity
+                                                      db catalog-objects/pg-class-oid namespace-oid storage)))
+                                              logical column "seq")))
+                                      (identity-sequence-name db namespace-oid table-name column options occupied))
                                _ (when (and explicit?
                                             (or (contains? occupied name)
                                                 (catalog-objects/object-by-identity
@@ -15525,7 +15540,7 @@
             \return (min n (+ i 2))
             (recur (inc i))))))))
 
-(def ^:private temp-table-prefix "__dh_pg_temp_")
+(def ^:private temp-table-prefix catalog-basis/temp-object-prefix)
 
 (defn- temp-storage-name [session-id logical-name]
   (str temp-table-prefix (str/replace session-id "-" "") "_" logical-name))
@@ -15543,7 +15558,7 @@
      (fn [visible ident props]
        (if-not (keyword? ident)
          (assoc visible ident props)
-         (let [table (namespace ident)]
+         (let [table (when ident (namespace ident))]
            (cond
              (contains? physical->logical table)
              (let [hint (get hints ident)]
@@ -15671,6 +15686,15 @@
       (:temp? parsed) (assoc :temp-logical-name logical)
       new-temp? (assoc :new-temp-mapping? true))))
 
+(defn- session-column-types [db mapping]
+  (when (seq mapping)
+    (let [owned (set (vals mapping))]
+      (into {}
+            (keep (fn [attr]
+                    (when (and (qualified-keyword? attr) (contains? owned (namespace attr)))
+                      [attr (d/pull db '[:pg/type :pg/typmod :pg/array-elem :pg/array-ndim] attr)])))
+            (keys (dbi/-schema db))))))
+
 (defn- parse-session-sql [sql schema db temp-tables session-id]
   (let [mapping @temp-tables
         temp-schema? (or (seq mapping)
@@ -15680,18 +15704,43 @@
                                        (or (namespace ident) "")
                                        temp-table-prefix)))
                                (keys schema)))
-        parse-schema (if temp-schema?
-                       (visible-session-schema schema temp-tables db)
-                       schema)
-        parsed (binding [params/*temp-table-map* mapping]
+        ;; Range variables in queries and writes retain their schema qualifier.
+        ;; DDL and COPY currently consume the SQL-facing schema below.
+        bind-relations? (and (seq mapping)
+                             (contains? #{"select" "with" "insert" "update" "delete" "values" "table"}
+                                        (some->> (cls/tokenize sql) (drop-while #(= "(" (:text %))) first :text str/lower-case)))
+        relations (when bind-relations?
+                    {:tables mapping
+                     :search-path (or (some-> params/*session-state* deref :search-path)
+                                      ["$user" "public"])})
+        column-types (when bind-relations? (session-column-types db mapping))
+        parse-schema (cond
+                       bind-relations? (let [owned (set (vals mapping))]
+                                         (reduce-kv
+                                          (fn [out k v]
+                                            (let [ident (if (keyword? k) k (when (keyword? v) v))
+                                                  table (when ident (namespace ident))]
+                                              (cond
+                                                (and (catalog-basis/temp-object-name? table)
+                                                     (not (contains? owned table))) out
+                                                (contains? column-types k)
+                                                (assoc out k (merge v (get column-types k)))
+                                                :else (assoc out k v))))
+                                          (empty schema) schema))
+                       temp-schema? (visible-session-schema schema temp-tables db)
+                       :else schema)
+        parsed (binding [params/*temp-table-map* (if bind-relations? {} mapping)
+                         params/*session-relations* relations]
                  (sql/parse-sql sql parse-schema db true))]
     ;; Preserve the ordinary parser's schema identity and deferred values for
     ;; sessions with no temp namespace. Rewriting is only needed once a temp
     ;; table exists or for the CREATE that introduces one.
-    (let [parsed (if (and (not= :ddl-drop (:type parsed))
+    (let [parsed (if (and (not bind-relations?) (not= :ddl-drop (:type parsed))
                           (or (seq mapping) (:temp? parsed)))
                    (physicalize-temp-parse parsed temp-tables session-id db)
-                   parsed)]
+                   (cond-> parsed
+                     bind-relations?
+                     (assoc :session-relations relations)))]
       ;; Metadata stamping creates a fresh map even on a parse-LRU hit. Keep
       ;; the underlying SELECT identity for result-shape reuse; its cache key
       ;; independently includes the exact current catalog basis.
@@ -16150,16 +16199,15 @@
       ;; --- Extended Query protocol methods -------------------------------
 
       (planCacheToken [_]
-        [@schema-cache-generation
-         @temp-tables
-         (catalog-basis/capture
-          (if (:in-tx? @tx-state)
-            (or (:speculative-db @tx-state) (d/db conn))
-            (apply-temporal (d/db conn) session-state)))
-         (select-keys @session-state
-                      [:branch :commit-id :as-of :since :history
-                       :valid-at :valid-from :valid-to :valid-between
-                       :search-path :prepared-analysis-generation])])
+        (let [db (if (:in-tx? @tx-state)
+                   (or (:speculative-db @tx-state) (d/db conn))
+                   (apply-temporal (d/db conn) session-state))]
+          [@schema-cache-generation @temp-tables (session-column-types db @temp-tables)
+           (catalog-basis/capture db)
+           (select-keys @session-state
+                        [:branch :commit-id :as-of :since :history
+                         :valid-at :valid-from :valid-to :valid-between
+                         :search-path :prepared-analysis-generation])]))
 
       (markTransactionFailed [_]
         (when (:in-tx? @tx-state)
@@ -16879,6 +16927,7 @@
                                               (copy-from? parsed))))
                             (open-implicit-tx! ctx))
                           (binding [params/*runtime-db* db
+                                    params/*session-relations* (:session-relations parsed)
                                     regoid/*db* db
                                     regoid/*relation-db* db
                                     ;; Row projections (RETURNING, CHECK,

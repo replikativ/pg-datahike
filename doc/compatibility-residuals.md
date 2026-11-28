@@ -9,8 +9,8 @@ runs.
 ## PostgreSQL 18.6
 
 The pinned source is REL_18_6. The inventory classifies 231 scheduled
-files. The campaign has 91 files, including 12 whole-file strict gates
-and 64 strict slices after the expression-index batch. The
+files. With the varchar gate, the campaign has 93 files, including 13
+whole-file strict gates and 76 admitted slices across 32 upstream files. The
 frozen 164-file discovery result uses an older adapter build and launcher.
 Fresh raw results need the tested revision, fixture receipt, and timeout
 profile for each file.
@@ -286,24 +286,17 @@ need separately provisioned evidence.
 
 ## Session temporary tables and permanent namesakes
 
-A two-session handler replay on the #440 branch created a permanent table,
-inserted 1, then created a temporary namesake and inserted 2. In the owner
-session, an explicit INSERT of 3 into the public table succeeded. The peer
-still read only 1, and the owner read 2 and 3 from the temporary table.
-Setting search_path to public, pg_temp also left unqualified reads pointed
-at the temporary table. An uppercase unqualified DROP can remove the
-permanent relation. Applications that reuse permanent relation names for
-temporary tables should use distinct names until the namespace work lands.
+The two-session regression covers unqualified, public and pg_temp targets,
+including joins and upserts from one namesake into the other. Named prepared
+reads follow changes to search_path and savepoint rollback. A bound UPDATE
+portal retains its original target. An uppercase unqualified DROP removes
+the temporary namesake in the default search path. PostgreSQL 18.6's full
+varchar test now runs with its permanent table from test_setup in an
+isolated database.
 
-Track this against PostgreSQL's namespace lookup in catalog/namespace.c.
-Each table reference needs its own resolved storage identity, including
-when a join or INSERT SELECT names both tables. The session mapping and
-search path must participate in plan reuse. Carry the target into execution
-for UPDATE and DELETE, whose predicates can be translated again. Verify
-implicit and explicit search paths, quoted and folded identifiers, simple
-and extended protocol, prepared statements across DDL, rollback of
-temporary DDL, and visibility from a second session. Compare the full
-upstream varchar regression using its test_setup permanent table.
+Temporary schema OID aliases and function lookup remain separate compatibility
+boundaries. The table tests above do not qualify every COPY or ALTER target
+under temporary-table shadowing.
 
 ## Next verification work
 

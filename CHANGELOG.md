@@ -4,6 +4,13 @@ All notable changes to pg-datahike.
 
 ## [Unreleased]
 
+### Temporary tables and permanent namesakes
+
+Queries, row writes and DROP TABLE resolve temporary and permanent namesakes
+by schema and search path. This fixes unqualified uppercase DROP removing a
+permanent table and schema-qualified INSERT writing into a temporary table.
+The PostgreSQL 18.6 varchar regression now runs as a strict whole-file gate.
+
 ### Bulk upserts
 
 Multi-row inserts and upserts reuse the target columns’ PostgreSQL type

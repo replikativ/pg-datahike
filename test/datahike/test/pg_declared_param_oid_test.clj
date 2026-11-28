@@ -476,6 +476,40 @@
       (is (= "34000"
              (get-in (decode (read-until-ready in)) [:error \C]))))))
 
+(deftest a-bound-portal-keeps-its-target-after-search-path-changes
+  (with-conn
+    (fn [in out]
+      (let [query (fn [sql]
+                    (send-msg! out \Q (cstr sql))
+                    (let [r (decode (read-until-ready in))]
+                      (is (nil? (:error r)) (pr-str (:error r)))
+                      (:rows r)))
+            bind-portal (fn [portal]
+                          (send-msg! out \B (bind-body-formats portal "update_prices" [] []))
+                          (send-msg! out \S (byte-array 0))
+                          (is (nil? (:error (decode (read-until-ready in))))))
+            execute-portal (fn [portal]
+                             (send-msg! out \E (ba (cstr portal) [:i32 0]))
+                             (send-msg! out \S (byte-array 0))
+                             (let [r (decode (read-until-ready in))]
+                               (is (nil? (:error r)) (pr-str (:error r)))
+                               (:rows r)))]
+        (query "BEGIN")
+        (query "CREATE TABLE portal_prices(n int)")
+        (query "INSERT INTO portal_prices VALUES(10)")
+        (query "CREATE TEMP TABLE portal_prices(n int)")
+        (query "INSERT INTO portal_prices VALUES(20)")
+        (send-msg! out \P (ba (cstr "update_prices")
+                              (cstr "UPDATE portal_prices SET n=n+1 RETURNING n") [:i16 0]))
+        (bind-portal "before_set")
+        (query "SET search_path TO public, pg_temp")
+        (is (= [["21"]] (execute-portal "before_set")))
+        (bind-portal "after_set")
+        (is (= [["11"]] (execute-portal "after_set")))
+        (is (= [["21"]] (query "SELECT n FROM pg_temp.portal_prices")))
+        (is (= [["11"]] (query "SELECT n FROM public.portal_prices")))
+        (query "ROLLBACK")))))
+
 (deftest named-portal-requires-close-before-rebind
   (with-conn
     (fn [in out]

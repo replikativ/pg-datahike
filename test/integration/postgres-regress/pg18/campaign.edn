@@ -108,7 +108,7 @@
     {:name "md5", :boundaries #{:functions}, :mode :strict}
     {:name "char", :boundaries #{:scalar-type :casts}, :requires ["test_setup"], :mode :unmeasured}
     {:name "name", :boundaries #{:scalar-type :catalogs}, :mode :unmeasured}
-    {:name "varchar", :boundaries #{:scalar-type :typmods}, :requires ["test_setup"], :mode :unmeasured}
+    {:name "varchar", :boundaries #{:scalar-type :typmods :name-resolution}, :requires ["test_setup"], :mode :strict}
     {:name "text",
      :boundaries #{:scalar-type :functions :expressions},
      :requires ["test_setup"],

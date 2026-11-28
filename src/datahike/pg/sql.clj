@@ -410,7 +410,7 @@
    driver using the extended protocol -- psql's simple queries happened
    to miss the cache and looked correct."
   []
-  [params/*declared-param-oids* params/*temp-table-map* params/*nested-parse?*
+  [params/*declared-param-oids* params/*temp-table-map* params/*session-relations* params/*nested-parse?*
    ctx/*physical-table-names?* catalog-read/*execution-inputs?*
    params/*analysis-only?*
    (when params/*session-state*
@@ -1135,8 +1135,9 @@
             regoid/*relation-db* (or regoid/*relation-db* db)
             regoid/*relation-cache* (or regoid/*relation-cache* (atom nil))
             regoid/*database-name* (or (some-> params/*session-state* deref :db-name) "datahike")
-            regoid/*temp-tables* params/*temp-table-map*
-            regoid/*search-path* (or (some-> params/*session-state* deref :search-path)
+            regoid/*temp-tables* (params/session-temp-tables)
+            regoid/*search-path* (or (:search-path params/*session-relations*)
+                                     (some-> params/*session-state* deref :search-path)
                                      ["$user" "public"])
             params/*parse-sql* (params/nested-parse-fn parse-sql)
             ;; Use datahike's query PLANNER (not the legacy engine) for all
