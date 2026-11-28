@@ -426,6 +426,11 @@
           (is (= [["7"]] (run owner "SELECT n FROM prices")))
           (run owner "CREATE TEMP TABLE prices(n int)")
           (run owner "INSERT INTO prices VALUES(9)")
+          (run owner "ALTER TABLE public.prices ADD COLUMN permanent_col int")
+          (run owner "ALTER TABLE pg_temp.prices ADD COLUMN local_col int")
+          (is (= [[nil]] (run peer "SELECT permanent_col FROM prices")))
+          (is (= [[nil]] (run owner "SELECT local_col FROM prices")))
+          (is (= "42703" (.-sqlstate (.execute owner "SELECT permanent_col FROM prices"))))
           (run owner "DROP TABLE public.prices")
           (is (= [["9"]] (run owner "SELECT n FROM prices")))
           (is (= "42P01" (.-sqlstate (.execute peer "SELECT n FROM prices"))))
@@ -465,6 +470,9 @@
           (run owner "UPDATE pg_temp.prices SET n=4.567")
           (is (= [["4.57"]] (run owner "SELECT n FROM pg_temp.prices")))
           (run owner "DELETE FROM public.prices WHERE n=3.5")
+          (run owner "RESET search_path")
+          (run owner "DELETE FROM prices")
+          (is (= [] (run owner read-sql)))
           (is (= [["1.2"]] (run peer read-sql))))))))
 
 (deftest qualified-upsert-can-read-a-temporary-namesake

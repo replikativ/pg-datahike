@@ -294,9 +294,10 @@ the temporary namesake in the default search path. PostgreSQL 18.6's full
 varchar test now runs with its permanent table from test_setup in an
 isolated database.
 
-Temporary schema OID aliases and function lookup remain separate compatibility
-boundaries. The table tests above do not qualify every COPY or ALTER target
-under temporary-table shadowing.
+The COPY tests verify FROM STDIN and TO STDOUT on both namesakes.
+Additional tests cover qualified TRUNCATE and ALTER TABLE ADD COLUMN.
+Temporary schema OID aliases, function lookup, and specialized utility
+commands such as ALTER TABLE SET SCHEMA still need independent coverage.
 
 ## Next verification work
 

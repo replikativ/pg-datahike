@@ -9,7 +9,9 @@ All notable changes to pg-datahike.
 Queries, row writes and DROP TABLE resolve temporary and permanent namesakes
 by schema and search path. This fixes unqualified uppercase DROP removing a
 permanent table and schema-qualified INSERT writing into a temporary table.
-The PostgreSQL 18.6 varchar regression now runs as a strict whole-file gate.
+COPY FROM and TO, TRUNCATE and ALTER TABLE ADD COLUMN also honour the
+qualified target. The PostgreSQL 18.6 varchar regression now runs as a
+strict whole-file gate.
 
 ### Bulk upserts
 

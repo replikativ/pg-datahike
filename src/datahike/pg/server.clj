@@ -2074,20 +2074,21 @@
                                  table "\" does not exist")
                             {:error :undefined-object :sqlstate "42704"})))))
 
-(declare ddl-table-object public-relation-fallback?)
+(declare ddl-table-object ddl-target-name public-relation-fallback?)
 
 (defn- referenced-table-storage
   ([db name] (referenced-table-storage db name nil))
   ([db name schema]
    (if sql-ctx/*physical-table-names?*
      name
-     (if-let [object (ddl-table-object db name schema)]
-       (or (:datahike.pg.object/storage-name object) name)
-       (if (or (not (public-relation-fallback? name schema))
-               (contains? (pgs/retired-table-names db) name)
-               (catalog-objects/object-by-storage-name db name))
-         (throw (errors/pg-error :undefined-table {:table (if schema (str schema "." name) name)}))
-         name)))))
+     (let [name (ddl-target-name db name schema)]
+       (if-let [object (ddl-table-object db name schema)]
+         (or (:datahike.pg.object/storage-name object) name)
+         (if (or (not (public-relation-fallback? name schema))
+                 (contains? (pgs/retired-table-names db) name)
+                 (catalog-objects/object-by-storage-name db name))
+           (throw (errors/pg-error :undefined-table {:table (if schema (str schema "." name) name)}))
+           name))))))
 
 (defn- added-constraint-tx
   "The constraint entity an `ALTER TABLE ... ADD` writes -- the same shape
@@ -3565,10 +3566,6 @@
                         (let [preds (#'expr/translate-predicate ctx where-expr)]
                           (swap! (:where-clauses ctx) into preds))))
                   evar (#'sql-ctx/entity-var! ctx default-key)
-                  _ (when (empty? @(:where-clauses ctx))
-                      (let [cols (pgs/column-info schema table)]
-                        (when-let [first-col (second cols)]
-                          (#'sql-ctx/col-var! ctx (:attr first-col)))))
                   _ (ensure-evar-anchor! ctx evar table)
                   _ (exclude-inherited-rows! ctx (or enriched-db db) evar table
                                              (:only-tables parsed))
@@ -10350,6 +10347,18 @@
       (some #(find-object (:datahike.pg.object/oid %))
             (catalog-objects/explicit-search-namespaces db regoid/*search-path* types/pg-role-name)))))
 
+(defn- ddl-target-name [db table schema]
+  (let [tables regoid/*temp-tables*
+        temp (get (if (instance? clojure.lang.IDeref tables) @tables tables) table)
+        path regoid/*search-path*
+        temp-first? (and temp (nil? schema)
+                         (or (not (some #{"pg_temp"} path))
+                             (not (binding [regoid/*search-path* (take-while #(not= "pg_temp" %) path)]
+                                    (or (ddl-table-object db table nil)
+                                        (and (public-relation-fallback? table nil)
+                                             (table-exists? db table)))))))]
+    (if (and temp (or (= "pg_temp" schema) temp-first?)) temp table)))
+
 (defn- relation-definition-revision-tx
   "Record relation-storage rewrites independently of row/sequence values."
   [db names]
@@ -10388,14 +10397,15 @@
   [ctx parsed]
   (let [{:keys [conn tx-state]} ctx
         db (or (:speculative-db @tx-state) (d/db conn))
-        tables (mapv (fn [name schema]
-                       (if-let [object (ddl-table-object db name schema)]
-                         (or (:datahike.pg.object/storage-name object) name)
-                         (if (and (public-relation-fallback? name schema)
-                                  (not (catalog-objects/object-by-storage-name db name)))
-                           name
-                           (throw (errors/pg-error :undefined-table
-                                                   {:table (if schema (str schema "." name) name)})))))
+        tables (mapv (fn [logical schema]
+                       (let [name (ddl-target-name db logical schema)]
+                         (if-let [object (ddl-table-object db name schema)]
+                           (or (:datahike.pg.object/storage-name object) name)
+                           (if (and (public-relation-fallback? name schema)
+                                    (not (catalog-objects/object-by-storage-name db name)))
+                             name
+                             (throw (errors/pg-error :undefined-table
+                                                     {:table (if schema (str schema "." logical) logical)}))))))
                      (:tables parsed) (or (:table-schemas parsed) (repeat nil)))
         table-set (set tables)]
     (if (:in-tx? @tx-state)
@@ -13944,6 +13954,7 @@
                 (acquire-catalog-allocation-lock! conn tx-state (:session-id ctx)))
             db (or (:speculative-db @tx-state) (d/db conn))
             schema (dbi/-schema db)
+            logical-name (ddl-target-name db logical-name table-schema)
             object (ddl-table-object db logical-name table-schema)
             relation-oid (or (:datahike.pg.object/oid object)
                              (when (public-relation-fallback? logical-name table-schema)
@@ -14426,15 +14437,7 @@
       (transact-recorded! conn tx-data))))
 
 (defn- resolve-drop-table [db table schema if-exists?]
-  (let [temp (get (some-> regoid/*temp-tables* deref) table)
-        path regoid/*search-path*
-        temp-first? (and temp (nil? schema)
-                         (or (not (some #{"pg_temp"} path))
-                             (not (binding [regoid/*search-path* (take-while #(not= "pg_temp" %) path)]
-                                    (or (ddl-table-object db table nil)
-                                        (and (public-relation-fallback? table nil)
-                                             (table-exists? db table)))))))
-        table (if (and temp (or (= "pg_temp" schema) temp-first?)) temp table)
+  (let [table (ddl-target-name db table schema)
         object (ddl-table-object db table schema)
         public? (public-relation-fallback? table schema)]
     (cond
@@ -15403,30 +15406,18 @@
    apply to it, which is what `copyto.c` does."
   [ctx parsed]
   (let [{:keys [options columns table logical-target query ns]} parsed
-        logical-table (or logical-target
-                          (get (clojure.set/map-invert @(:temp-tables ctx)) table table))
-        public-shadow? (and (= "public" ns) (nil? logical-target) (not= table logical-table))
+        logical-table (or logical-target table)
         db (if (:in-tx? @(:tx-state ctx))
              (:speculative-db @(:tx-state ctx))
              (d/db (:conn ctx)))
         relation (when-not query
-                   (catalog-objects/object-by-identity
-                    db catalog-objects/pg-class-oid
-                    catalog-objects/public-namespace-oid
-                    (if (or public-shadow? logical-target) logical-table table)))
+                   (or (catalog-objects/object-by-storage-name db table)
+                       (catalog-objects/object-by-identity db catalog-objects/pg-class-oid
+                                                           catalog-objects/public-namespace-oid table)))
         _ (when (= :view (:datahike.pg.object/kind relation))
             (throw (ex-info (str "cannot copy from view \"" logical-table "\"")
                             {:sqlstate "42809" :error :wrong-object-type
                              :hint "Try the COPY (SELECT ...) TO variant."})))
-        _ (when (and (not query) public-shadow?)
-            (throw (ex-info "COPY of a public relation shadowed by a temporary table is not supported"
-                            {:sqlstate "0A000" :error :feature-not-supported})))
-        ;; `physicalize-temp-parse` has already rewritten a temp table's
-        ;; name to its physical namespace, and `visible-session-schema`
-        ;; deliberately HIDES those -- that is what stops one session
-        ;; reaching another's temp table by spelling the storage name.
-        ;; A SELECT built from the physical name cannot see the table.
-        ;; Use the logical name for SELECT and the storage name for columns.
         ;; `CopyGetAttnums` excludes generated columns from the IMPLICIT
         ;; column list, for COPY TO as well as COPY FROM, so `COPY t TO`
         ;; emits only the ordinary ones -- and its output can therefore
@@ -15713,9 +15704,9 @@
                                        temp-table-prefix)))
                                (keys schema)))
         ;; Range variables in queries and writes retain their schema qualifier.
-        ;; DDL and COPY currently consume the SQL-facing schema below.
+        ;; Other utility statements currently consume the SQL-facing schema below.
         bind-relations? (and (seq mapping)
-                             (contains? #{"select" "with" "insert" "update" "delete" "values" "table"}
+                             (contains? #{"select" "with" "insert" "update" "delete" "values" "table" "copy"}
                                         (some->> (cls/tokenize sql) (drop-while #(= "(" (:text %))) first :text str/lower-case)))
         relations (when bind-relations?
                     {:tables mapping
@@ -15743,7 +15734,7 @@
     ;; Preserve the ordinary parser's schema identity and deferred values for
     ;; sessions with no temp namespace. Rewriting is only needed once a temp
     ;; table exists or for the CREATE that introduces one.
-    (let [parsed (if (and (not bind-relations?) (not= :ddl-drop (:type parsed))
+    (let [parsed (if (and (not bind-relations?) (not (#{:ddl-drop :ddl-alter :truncate} (:type parsed)))
                           (or (seq mapping) (:temp? parsed)))
                    (physicalize-temp-parse parsed temp-tables session-id db)
                    (cond-> parsed
