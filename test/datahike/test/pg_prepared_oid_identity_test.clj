@@ -403,6 +403,30 @@
               (is (= expected (run qualified)))
               (finally (close! unqualified) (close! qualified)))))))))
 
+(deftest prepared-temp-reads-follow-search-path-and-rollback
+  (doseq [mode [:wire :sql]]
+    (with-open [c (connect mode)]
+      (let [table (str "prepared_temp_rows_" (name mode))]
+        (execute! c (str "CREATE TABLE " table " (v int)"))
+        (execute! c (str "INSERT INTO " table " VALUES(1)"))
+        (execute! c (str "CREATE TEMP TABLE " table " (v int)"))
+        (execute! c (str "INSERT INTO " table " VALUES(2)"))
+        (let [p (prepare c mode "prepared_temp_read" (str "SELECT v FROM " table))]
+          (try
+            (warm! p {:rows [["2"]]})
+            (execute! c "SET search_path TO public, pg_temp")
+            (is (= {:rows [["1"]]} (run p)))
+            (execute! c "SET search_path TO pg_temp, public")
+            (is (= {:rows [["2"]]} (run p)))
+            (.setAutoCommit c false)
+            (execute! c "SAVEPOINT before_drop")
+            (execute! c (str "DROP TABLE " table))
+            (is (= {:rows [["1"]]} (run p)))
+            (execute! c "ROLLBACK TO SAVEPOINT before_drop")
+            (is (= {:rows [["2"]]} (run p)))
+            (.commit c)
+            (finally (close! p))))))))
+
 (deftest rolled-back-ddl-invalidates-only-its-analysis-dependencies
   (doseq [mode [:sql :wire] rollback-mode [:transaction :savepoint]]
     (testing (str mode " " rollback-mode)

@@ -10246,7 +10246,7 @@
                       (correlated-subquery-refs inner (outer-alias-set ctx) (ctx-level ctx)))
           nested? (and (seq corr-refs) (nested-subquery-body? inner))
           probes (when (and nested? (empty? params/*from-bindings*)
-                            (empty? params/*temp-table-map*))
+                            (empty? (params/session-temp-tables)))
                    (let [aliases (or (seq (:relation-aliases (meta (:table-aliases ctx))))
                                      (outer-alias-set ctx))
                          probes (derived/sublink-key-probes

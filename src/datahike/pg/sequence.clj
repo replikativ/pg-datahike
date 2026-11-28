@@ -75,7 +75,7 @@
       (str "public.\"" (str/replace reference "\"" "\"\"") "\""))
     reference))
 
-(defn reference-storage-name
+(defn- permanent-reference-storage-name
   "Resolve a SQL sequence name or numeric regclass value to the counter's name."
   [db spelling]
   (when (and db (string? spelling))
@@ -108,6 +108,30 @@
                                (nil? (:datahike.pg.object/storage-name (object-by-storage-name db candidate))))
                       candidate))
                   [(peek parts) legacy])))))))
+
+(defn reference-storage-name
+  "Resolve a sequence reference with the session's temporary namespace in its search path."
+  [db spelling]
+  (let [tables (if (instance? clojure.lang.IDeref regoid/*temp-tables*)
+                 @regoid/*temp-tables* regoid/*temp-tables*)]
+    (if (and (seq tables) (string? spelling) (not (re-matches #"[0-9]+" spelling)))
+      (let [parts (regoid/parse-qualified-name spelling)
+            name (peek parts)
+            schema (when (= 2 (count parts)) (first parts))
+            temp (when (and name (<= (count parts) 2) (or (nil? schema) (= "pg_temp" schema)))
+                   (let [[logical storage] (first tables)
+                         prefix (subs storage 0 (- (count storage) (count logical)))
+                         candidate (str prefix name)]
+                     (when (id-by-name db candidate) candidate)))]
+        (cond
+          (= schema "pg_temp") temp
+          (nil? temp) (permanent-reference-storage-name db spelling)
+          (some #{"pg_temp"} regoid/*search-path*)
+          (or (binding [regoid/*search-path* (take-while #(not= % "pg_temp") regoid/*search-path*)]
+                (permanent-reference-storage-name db spelling))
+              temp)
+          :else temp))
+      (permanent-reference-storage-name db spelling))))
 
 (defn owned-by-column
   "Sequence names owned by a stable catalog column. Older SERIAL and

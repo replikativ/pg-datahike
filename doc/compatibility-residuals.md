@@ -9,8 +9,8 @@ runs.
 ## PostgreSQL 18.6
 
 The pinned source is REL_18_6. The inventory classifies 231 scheduled
-files. The campaign has 91 files, including 12 whole-file strict gates
-and 64 strict slices after the expression-index batch. The
+files. With the varchar gate, the campaign has 93 files, including 13
+whole-file strict gates and 76 admitted slices across 32 upstream files. The
 frozen 164-file discovery result uses an older adapter build and launcher.
 Fresh raw results need the tested revision, fixture receipt, and timeout
 profile for each file.
@@ -283,6 +283,21 @@ Pool lifecycle and COPY are the largest unselected application-facing
 modules, with 50 and 24 source-defined methods. Authentication and TLS
 need separately provisioned evidence.
 [Manifest and runner](../test/integration/asyncpg/expected-failures.txt)
+
+## Session temporary tables and permanent namesakes
+
+The two-session regression covers unqualified, public and pg_temp targets,
+including joins and upserts from one namesake into the other. Named prepared
+reads follow changes to search_path and savepoint rollback. A bound UPDATE
+portal retains its original target. An uppercase unqualified DROP removes
+the temporary namesake in the default search path. PostgreSQL 18.6's full
+varchar test now runs with its permanent table from test_setup in an
+isolated database.
+
+The COPY tests verify FROM STDIN and TO STDOUT on both namesakes.
+Additional tests cover qualified TRUNCATE and ALTER TABLE ADD COLUMN.
+Temporary schema OID aliases, function lookup, and specialized utility
+commands such as ALTER TABLE SET SCHEMA still need independent coverage.
 
 ## Next verification work
 

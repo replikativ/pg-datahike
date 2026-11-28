@@ -408,3 +408,109 @@
             (is (= typmod (:pg/typmod (column before))))
             (is (= 1.24M (stmt/coerce-insert-value 1.239M :prices/n
                                                    (dbi/-schema before) before (column before))))))))))
+
+(deftest drop-table-resolves-the-session-namespace-before-removing-data
+  (with-db
+    (fn [conn]
+      (with-open [^PgWireServer$QueryHandler owner (pg/make-query-handler conn)
+                  ^PgWireServer$QueryHandler peer (pg/make-query-handler conn)]
+        (let [run (fn [^PgWireServer$QueryHandler h sql]
+                    (let [r (.execute h sql)]
+                      (is (nil? (.error r)) (.error r))
+                      (mapv vec (.rows r))))]
+          (run peer "CREATE TABLE prices(n int)")
+          (run peer "INSERT INTO prices VALUES(7)")
+          (run owner "CREATE TEMP TABLE prices(n int)")
+          (run owner "DROP TABLE PRICES")
+          (is (= [["7"]] (run peer "SELECT n FROM prices")))
+          (is (= [["7"]] (run owner "SELECT n FROM prices")))
+          (run owner "CREATE TEMP TABLE prices(n int)")
+          (run owner "INSERT INTO prices VALUES(9)")
+          (run owner "ALTER TABLE public.prices ADD COLUMN permanent_col int")
+          (run owner "ALTER TABLE pg_temp.prices ADD COLUMN local_col int")
+          (is (= [[nil]] (run peer "SELECT permanent_col FROM prices")))
+          (is (= [[nil]] (run owner "SELECT local_col FROM prices")))
+          (is (= "42703" (.-sqlstate (.execute owner "SELECT permanent_col FROM prices"))))
+          (run owner "DROP TABLE public.prices")
+          (is (= [["9"]] (run owner "SELECT n FROM prices")))
+          (is (= "42P01" (.-sqlstate (.execute peer "SELECT n FROM prices"))))
+          (run owner "DROP TABLE pg_temp.prices")
+          (run peer "CREATE TABLE prices(n int)")
+          (run owner "CREATE TEMP TABLE prices(n int)")
+          (run owner "SET search_path TO public, pg_temp")
+          (run owner "DROP TABLE prices")
+          (is (= "42P01" (.-sqlstate (.execute peer "SELECT n FROM prices"))))
+          (run owner "DROP TABLE pg_temp.prices"))))))
+
+(deftest qualified-reads-and-writes-keep-their-resolved-relation
+  (with-db
+    (fn [conn]
+      (with-open [^PgWireServer$QueryHandler owner (pg/make-query-handler conn)
+                  ^PgWireServer$QueryHandler peer (pg/make-query-handler conn)]
+        (let [run (fn [^PgWireServer$QueryHandler h sql]
+                    (let [r (.execute h sql)]
+                      (is (nil? (.error r)) (.error r))
+                      (mapv vec (.rows r))))
+              read-sql "SELECT n FROM prices ORDER BY n"]
+          (run peer "CREATE TABLE prices(n numeric(6,1))")
+          (run peer "INSERT INTO prices VALUES(1.234)")
+          (run owner "CREATE TEMP TABLE prices(n numeric(6,2))")
+          (run owner "INSERT INTO prices VALUES(2.345)")
+          (run owner "INSERT INTO public.prices VALUES(3.456)")
+          (is (= [["1.2"] ["3.5"]] (run peer read-sql)))
+          (is (= [["2.35"]] (run owner read-sql)))
+          (is (= [["1.2" "2.35"] ["3.5" "2.35"]]
+                 (run owner (str "SELECT p.n,t.n FROM public.prices p "
+                                 "CROSS JOIN pg_temp.prices t ORDER BY p.n"))))
+          (run owner "WITH prices AS (SELECT 1 AS v) UPDATE prices SET n=2.45")
+          (is (= [["2.45"]] (run owner read-sql)))
+          (is (= [["1.2"] ["3.5"]] (run peer read-sql)))
+          (run owner "SET search_path TO public, pg_temp")
+          (is (= [["1.2"] ["3.5"]] (run owner read-sql)))
+          (run owner "UPDATE pg_temp.prices SET n=4.567")
+          (is (= [["4.57"]] (run owner "SELECT n FROM pg_temp.prices")))
+          (run owner "DELETE FROM public.prices WHERE n=3.5")
+          (run owner "RESET search_path")
+          (run owner "DELETE FROM prices")
+          (is (= [] (run owner read-sql)))
+          (is (= [["1.2"]] (run peer read-sql))))))))
+
+(deftest qualified-upsert-can-read-a-temporary-namesake
+  (with-db
+    (fn [conn]
+      (with-open [^PgWireServer$QueryHandler h (pg/make-query-handler conn)]
+        (let [run (fn [sql]
+                    (let [r (.execute h sql)]
+                      (is (nil? (.error r)) (.error r))
+                      (mapv vec (.rows r))))]
+          (run "CREATE TABLE items(id int PRIMARY KEY, n int)")
+          (run "INSERT INTO items VALUES(1,10)")
+          (run "CREATE TEMP TABLE items(id int PRIMARY KEY, n int)")
+          (run "INSERT INTO items VALUES(1,20),(2,30)")
+          (run (str "INSERT INTO public.items SELECT id,n FROM pg_temp.items "
+                    "ON CONFLICT(id) DO UPDATE SET n=excluded.n + 1"))
+          (is (= [["1" "21"] ["2" "30"]]
+                 (run "SELECT id,n FROM public.items ORDER BY id")))
+          (is (= [["1" "20"] ["2" "30"]]
+                 (run "SELECT id,n FROM items ORDER BY id"))))))))
+
+(deftest temporary-input-types-invalidate-cached-values
+  (with-db
+    (fn [conn]
+      (with-open [^PgWireServer$QueryHandler h (pg/make-query-handler conn)]
+        (let [run (fn [sql]
+                    (let [r (.execute h sql)]
+                      (is (nil? (.error r)) (.error r))
+                      (mapv vec (.rows r))))
+              insert "INSERT INTO prices VALUES(1.239) RETURNING n::text"]
+          (run "CREATE TEMP TABLE prices(n numeric(6,1))")
+          (is (= [["1.2"]] (run insert)))
+          (let [attr (first (filter #(and (qualified-keyword? %)
+                                          (str/starts-with? (namespace %) "__dh_pg_temp_")
+                                          (= "n" (name %)))
+                                    (keys (dbi/-schema @conn))))
+                token (.planCacheToken h)]
+            (d/transact conn [[:db/add [:db/ident attr] :pg/typmod
+                               (inc (:pg/typmod (d/entity @conn attr)))]])
+            (is (not= token (.planCacheToken h)))
+            (is (= [["1.24"]] (run insert)))))))))

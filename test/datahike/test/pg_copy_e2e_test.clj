@@ -876,7 +876,14 @@
       (is (= "42809" (copy-error-state c "COPY public.copy_guard_view TO STDOUT"))))
     (exec! c "CREATE TEMP TABLE users(id int)")
     (exec! c "INSERT INTO users VALUES (7)")
-    (is (= "0A000" (copy-error-state c "COPY public.users TO STDOUT")))))
+    (is (= "1\tsource\t\\N\t\\N\n" (copy-out-text c "COPY public.users TO STDOUT")))
+    (is (= 1 (copy-in-text c "COPY public.users(id,name) FROM STDIN" "2\tpermanent\n")))
+    (is (= 1 (copy-in-text c "COPY pg_temp.users(id) FROM STDIN" "8\n")))
+    (is (= [[1] [2]] (query-rows c "SELECT id FROM public.users ORDER BY id")))
+    (is (= [[7] [8]] (query-rows c "SELECT id FROM pg_temp.users ORDER BY id")))
+    (exec! c "TRUNCATE public.users")
+    (is (= [[0]] (query-rows c "SELECT count(*) FROM public.users")))
+    (is (= [[7] [8]] (query-rows c "SELECT id FROM users ORDER BY id")))))
 
 (deftest copy-to-file-and-back
   (with-open [c (DriverManager/getConnection (jdbc-url *port*))]
