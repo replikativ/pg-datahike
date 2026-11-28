@@ -163,9 +163,12 @@ projection omits the key.
 Under READ COMMITTED, a writer can change the predicate, move the key,
 or delete the target while the upsert waits. The executor can retry the
 first candidate against the new committed state when the transaction has
-no buffered writes. The proposed row keeps its sequence defaults.
+no buffered writes. Expressions that read other tables retain their statement
+snapshot, and the proposed row keeps its sequence defaults.
 A later candidate or a transaction with buffered writes can still receive
-40001. Arbitration of concurrent inserts of a previously absent key is
+40001. Stronger isolation can also reject an unrelated intervening write.
+Blocking SELECT on a contended row still reports a lock error. Arbitration
+of concurrent inserts of a previously absent key is
 a separate gap. Embedded autocommit uses a separate execution path.
 
 The inner upsert and subsequent SELECT from PostgreSQL 18.6's

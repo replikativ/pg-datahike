@@ -2786,7 +2786,7 @@
    type array columns from the subquery's OID rather than the runtime value
    class (e.g. array_agg(atttypid) → oid[] not int8[]). No-op (returns
    [rows find-aliases nil]) when there are no correlated subqueries."
-  [parse-fn parsed rows query-db inner-schema]
+  [parse-fn parsed rows query-db inner-schema & [defer?]]
   (if-let [cs (:correlated-subqueries parsed)]
     (let [{:keys [subqueries corr-col->idx n-output]} cs
           find-aliases  (:find-aliases parsed)
@@ -2799,12 +2799,16 @@
                                      (assoc-in m [a c] (nth rv (get corr-col->idx [a c]) nil)))
                                    {} (:corr-refs subq))]
                     (run-correlated-spec parse-fn subq fb inner-schema query-db)))
-          new-rows (mapv (fn [row]
-                           (let [rv  (if (sequential? row) (vec row) [row])
-                                 vis (mapv #(nth rv % nil) visible-idxs)
-                                 sv  (into {} (map (fn [[op sq]] [op (run-1 sq rv)])) out-pos->subq)]
-                             (correlated-splice vis sv n-output)))
-                         (checked-rows rows))
+          cell (fn [subq row]
+                 (if defer?
+                   {:fn :projection :projection-fn #(run-1 subq row) :args []}
+                   (run-1 subq row)))
+          new-rows ((if defer? map mapv) (fn [row]
+                                           (let [rv  (if (sequential? row) (vec row) [row])
+                                                 vis (mapv #(nth rv % nil) visible-idxs)
+                                                 sv  (into {} (map (fn [[op sq]] [op (cell sq rv)])) out-pos->subq)]
+                                             (correlated-splice vis sv n-output)))
+                                         (checked-rows rows))
           vis-aliases (mapv #(nth find-aliases %) visible-idxs)
           new-aliases (correlated-splice vis-aliases
                                          (into {} (map (fn [[op sq]] [op (:alias sq)])) out-pos->subq)
@@ -4028,43 +4032,6 @@
   expr/compound-projection-indices)
 
 (def apply-compound-projections expr/apply-compound-projections)
-
-(defn- defer-compound-projections
-  "Build inert per-row projection markers and remove their hidden inputs.
-
-   INSERT SELECT uses this sibling of `apply-compound-projections`: candidate
-   preparation resolves the markers in SELECT-list order, so a later cast or
-   scalar error cannot run before an earlier volatile item on the same row or
-   cause any later source row to be evaluated."
-  [results aliases query in-args compound-exprs]
-  (if (seq compound-exprs)
-    (let [row-bindings
-          (fn [row]
-            (let [rv (if (sequential? row) (vec row) [row])]
-              (into (into {} (keep-indexed (fn [i e]
-                                             (when (symbol? e)
-                                               [e (nth rv i nil)])))
-                          (:find query))
-                    (zipmap (rest (:in query)) in-args))))
-          new-results
-          (mapv (fn [row]
-                  (let [rv (if (sequential? row) (vec row) [row])
-                        binds (row-bindings row)]
-                    (reduce (fn [r {:keys [form slots]}]
-                              (let [b (reduce (fn [m [sym idx]]
-                                                (assoc m sym (nth r idx nil)))
-                                              binds slots)]
-                                (conj r {:fn :projection
-                                         :projection-fn
-                                         (fn [] (expr/interpret-form form b))
-                                         :args []})))
-                            rv compound-exprs)))
-                results)
-          new-aliases (into (vec aliases) (map :alias compound-exprs))
-          visible-indices (compound-projection-indices new-aliases compound-exprs)]
-      [(mapv (fn [row] (mapv #(nth row %) visible-indices)) new-results)
-       (mapv #(nth new-aliases %) visible-indices)])
-    [results aliases]))
 
 (defn- filter-arg-var!
   "Bind a fresh variable to `inner-expr`'s value on the rows where
@@ -6806,6 +6773,17 @@
                                   (.isNoWait select)     :nowait
                                   :else                  :block)
                       :table name})
+        _ (when for-update
+            (when-let [clause (cond
+                                has-distinct? "DISTINCT clause"
+                                (.getGroupBy select) "GROUP BY clause"
+                                (.getHaving select) "HAVING clause"
+                                @has-aggregates? "aggregate functions"
+                                (seq @window-specs) "window functions"
+                                (seq project-set-specs) "set-returning functions in the target list")]
+              (throw (ex-info (str "FOR " (str/replace (.name for-mode-obj) "_" " ")
+                                   " is not allowed with " clause)
+                              {:sqlstate "0A000"}))))
         _ (when (and fetch-with-ties?
                      (= :skip (:wait for-update)))
             (throw
@@ -7967,11 +7945,6 @@
                            default-table)
                     (remove #{(ctx/entity-var! ctx default-table)} with-vars)
                     with-vars)
-        ;; Row locks use the source entity even when the projection omits its
-        ;; primary key. The executor consumes this last field before projection.
-        find-elems-vec (cond-> find-elems-vec
-                         (and for-update default-table)
-                         (conj (ctx/entity-var! ctx default-table)))
         ;; Remove :with vars that appear in :find (Datahike disallows overlap)
         find-syms (set (mapcat (fn [elem]
                                  (if (seq? elem) (filter symbol? (flatten elem)) [elem]))
@@ -8169,7 +8142,9 @@
                                        :corr-col->idx corr-col->idx
                                        :n-output (count select-items)})
              ;; FOR UPDATE row-locking (SKIP LOCKED / NOWAIT / blocking)
-             :for-update      for-update
+             :for-update      (when (and for-update default-table)
+                                (let [eid (ctx/entity-var! ctx default-table)]
+                                  (assoc for-update :entity-var (get (:renames eq-renames) eid eid))))
              ;; Prepared-statement param placeholders {index → ?var}.
              ;; The wire layer resolves these at Bind time by appending
              ;; decoded values to :in-args in index order; an empty map
@@ -9811,7 +9786,7 @@
       (row-constraints/validate-pre-arbiter!
        txdb table-name attrs constraint-plan eval-check nil))))
 
-(defn- conflict-context [db {:keys [table-name conflict-cols] :as plan}]
+(defn- conflict-context [db statement-db {:keys [table-name conflict-cols] :as plan}]
   (let [specs (conflict-unique-specs db table-name)]
     {:db db
      :lookup (unique-constraints/conflict-lookup db table-name)
@@ -9821,7 +9796,8 @@
                            {:cols conflict-cols})]
                       specs)
      :constraint-plan (row-constraints/constraint-plan db table-name)
-     :update-evaluator (delay (conflict-update-evaluator db plan))}))
+     :statement-db statement-db
+     :update-evaluator (delay (conflict-update-evaluator statement-db plan))}))
 
 (defn- entries-for [attrs specs]
   (into [] (keep (fn [{:keys [cols name]}]
@@ -9917,7 +9893,7 @@
             newer (when (and lock-target (integer? existing) (not (:do-nothing? plan)))
                     (lock-target db existing))]
         (if newer
-          (recur (conflict-context newer plan))
+          (recur (conflict-context newer (:statement-db context) plan))
           (assoc (apply-conflict-candidate context plan state attrs set-params existing)
                  ::conflict-context context))))))
 
@@ -9930,13 +9906,13 @@
         candidate-plan (assoc runtime-plan :preserve-nulls? true)
         candidate-step (fn [db state candidate runtime-set-params lock-target]
                          (conflict-step (or (::conflict-context state)
-                                            (conflict-context db candidate-plan))
+                                            (conflict-context db db candidate-plan))
                                         candidate-plan (or state empty-conflict-result)
                                         candidate runtime-set-params lock-target))
         tx-fn (fn [txdb row-attrs set-params]
                 (reset! row-refs [])
                 (reset! affected 0)
-                (let [context (conflict-context txdb runtime-plan)
+                (let [context (conflict-context txdb txdb runtime-plan)
                       result (reduce #(conflict-step context runtime-plan %1 %2 set-params nil)
                                      empty-conflict-result row-attrs)]
                   (doseq [row (:mutated-rows result)]
@@ -10026,17 +10002,9 @@
                                   :generated-default? true})))
              attrs defaults))
 
-(defn- validate-insert-row-widths!
-  "Require every VALUES/SELECT row to match the INSERT target list.
-
-   Defaults fill columns omitted from the target list, never expressions
-   omitted from a row. Zipping columns and values silently accepted both
-   `INSERT (a,b,c) VALUES (1,2)` and its over-wide inverse."
-  [col-names rows]
-  (let [target-count (count col-names)]
-    (doseq [row rows
-            :let [value-count (count row)]
-            :when (not= target-count value-count)]
+(defn- validate-insert-row-width! [target-count row]
+  (let [value-count (count row)]
+    (when (not= target-count value-count)
       (throw (ex-info (if (< value-count target-count)
                         "INSERT has more target columns than expressions"
                         "INSERT has more expressions than target columns")
@@ -10044,6 +10012,11 @@
                        :sqlstate "42601"
                        :target-count target-count
                        :value-count value-count}))))
+  row)
+
+(defn- validate-insert-row-widths! [col-names rows]
+  (let [target-count (count col-names)]
+    (doseq [row rows] (validate-insert-row-width! target-count row)))
   rows)
 
 (defn- insert-default-expression? [expression]
@@ -10248,10 +10221,10 @@
                            (subvec v 0 (- (count v) hidden-count))))
                        results)
                   results)
-        [results _] (defer-compound-projections results
+        [results _] (apply-compound-projections results
                                                 (:find-aliases source)
                                                 query in-args
-                                                (:compound-exprs source))
+                                                (:compound-exprs source) true)
         ;; Plain DISTINCT is above projection: non-injective expressions such
         ;; as CAST('01' AS int) must deduplicate their concrete output, not the
         ;; raw leaf values carried through Datalog. This stage necessarily
@@ -10260,53 +10233,54 @@
                          (nil? (:distinct-on-n source)))
                   (distinct (map resolve-value results))
                   results)
-        rows (validate-insert-row-widths!
-              col-names
-              (mapv (fn [row]
-                      (if (sequential? row) (vec row) [row]))
-                    results))
+        target-count (count col-names)
+        rows (map #(validate-insert-row-width! target-count (if (sequential? %) % [%])) results)
+        ;; A locking input can fail on its next row. Evaluate each candidate
+        ;; before asking the source executor for another lock.
+        map-rows (if (:locking-source? source) map mapv)
         row-attrs
-        (mapv (fn [row]
-                (if assignment-targets
+        (map-rows (fn [row]
+                    (if assignment-targets
                   ;; Preserve positional occurrences until the source tuple
                   ;; has been evaluated. Duplicate partial columns cannot be
                   ;; represented by a map keyed on the destination attribute.
-                  (assoc (into {} (map (fn [target] [(:attr target) nil]))
-                               assignment-targets)
-                         ::insert-source-values row)
-                  (into {}
-                        (keep (fn [[attr val]]
-                                (let [value (when-not (= :__null__ val) val)]
-                                  (when (or (some? value)
-                                            (nil? val)
-                                            (= :__null__ val))
-                                    [attr value]))))
-                        (map vector source-attrs row))))
-              rows)
+                      (assoc (into {} (map (fn [target] [(:attr target) nil]))
+                                   assignment-targets)
+                             ::insert-source-values row)
+                      (into {}
+                            (keep (fn [[attr val]]
+                                    (let [value (when-not (= :__null__ val) val)]
+                                      (when (or (some? value)
+                                                (nil? val)
+                                                (= :__null__ val))
+                                        [attr value]))))
+                            (map vector source-attrs row))))
+                  rows)
         marker-attrs (into [(pgs/row-marker-attr table-name)]
                            (map pgs/row-marker-attr ancestor-tables))
-        row-attrs (mapv (fn [row]
-                          (reduce (fn [r marker]
-                                    (if (get (:schema db) marker)
-                                      (assoc r marker true)
-                                      r))
-                                  row marker-attrs))
-                        row-attrs)
-        row-attrs (mapv #(populate-insert-sequence-defaults
-                          % sequence-defaults)
-                        row-attrs)
+        row-attrs (map-rows (fn [row]
+                              (reduce (fn [r marker]
+                                        (if (get (:schema db) marker)
+                                          (assoc r marker true)
+                                          r))
+                                      row marker-attrs))
+                            row-attrs)
+        row-attrs (map-rows #(populate-insert-sequence-defaults
+                              % sequence-defaults)
+                            row-attrs)
+        row-count (when-not (:locking-source? source) (count row-attrs))
         result (if conflict-plan
-                 (on-conflict-result row-attrs (count row-attrs)
+                 (on-conflict-result row-attrs row-count
                                      returning conflict-plan)
-                 (let [entities (mapv (fn [attrs]
-                                        (assoc attrs :db/id
-                                               (str (gensym "insert-select-"))))
-                                      row-attrs)]
+                 (let [entities (map-rows (fn [attrs]
+                                            (assoc attrs :db/id
+                                                   (str (gensym "insert-select-"))))
+                                          row-attrs)]
                    (cond-> {:type :insert
                             :insert-mode :plain
                             :insert-candidates entities
                             :tx-data entities
-                            :count (count entities)
+                            :count row-count
                             :table table-name :ns ns}
                      returning (assoc :returning returning))))]
     (cond-> (assoc result :alias alias)

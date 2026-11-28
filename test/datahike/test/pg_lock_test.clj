@@ -260,6 +260,20 @@
           (is (= [["1"]] (:rows (ex peer probe))))
           (ex peer "ROLLBACK"))))))
 
+(defn- run-after-holder-commit [holder peer sql]
+  (let [waiting (promise)
+        acquire @#'pg/acquire-lock!]
+    (with-redefs-fn
+      {#'pg/acquire-lock! (fn [& args]
+                            (let [result (apply acquire args)]
+                              (when (= :conflict result) (deliver waiting true))
+                              result))}
+      (fn []
+        (let [r (future (ex peer sql))]
+          (is (= true (deref waiting 3000 :timeout)))
+          (is (= "COMMIT" (:tag (ex holder "COMMIT"))))
+          (deref r 3000 {}))))))
+
 (deftest upsert-rechecks-the-conflict-key-after-a-writer-commits
   (with-open [holder (mk-session)
               peer (mk-session)]
@@ -274,22 +288,14 @@
         (ex holder "BEGIN")
         (is (nil? (:err (ex holder holder-sql))))
         (ex peer "BEGIN")
-        (let [waiting (promise)
-              acquire @#'pg/acquire-lock!]
-          (with-redefs-fn
-            {#'pg/acquire-lock!
-             (fn [& args]
-               (let [result (apply acquire args)]
-                 (when (= :conflict result) (deliver waiting true))
-                 result))}
-            (fn []
-              (let [upsert (future (ex peer (str "INSERT INTO recheck(k,v) VALUES(1,8) ON CONFLICT(k) "
-                                                 "DO UPDATE SET v=excluded.v WHERE recheck.v=3 RETURNING v")))]
-                (is (= true (deref waiting 3000 :timeout)))
-                (is (= "COMMIT" (:tag (ex holder "COMMIT"))))
-                (is (= [["8"]] (:rows (deref upsert 3000 {}))))
-                (is (= "COMMIT" (:tag (ex peer "COMMIT"))))
-                (is (= expected (:rows (ex holder "SELECT k,v FROM recheck ORDER BY k"))))))))))
+        (let [r (run-after-holder-commit
+                 holder peer (str "INSERT INTO recheck(k,v) VALUES(1,8) ON CONFLICT(k) "
+                                  "DO UPDATE SET v=excluded.v WHERE recheck.v=3 RETURNING v"))]
+          (is (= [["8"]] (:rows r)))
+          (when (= holder-sql "UPDATE recheck SET k=2 WHERE k=1")
+            (is (= [["2"]] (:rows (ex holder "SELECT k FROM recheck WHERE k=2 FOR UPDATE NOWAIT")))))
+          (is (= "COMMIT" (:tag (ex peer "COMMIT"))))
+          (is (= expected (:rows (ex holder "SELECT k,v FROM recheck ORDER BY k")))))))
     ;; Each source row reserved its omitted default exactly once, even when
     ;; the locked target vanished and arbitration switched to insertion.
     (is (= [["3"]] (:rows (ex peer "SELECT lastval()"))))))
@@ -318,3 +324,68 @@
     (is (= "40001" (:sqlstate (ex peer (str "INSERT INTO repeatable VALUES(1,8) "
                                             "ON CONFLICT(k) DO UPDATE SET v=excluded.v")))))
     (ex peer "ROLLBACK")))
+
+(deftest lock-demand-and-statement-lifetime
+  (with-open [holder (mk-session)
+              peer (mk-session)]
+    (let [ordered "SELECT name FROM t ORDER BY id "
+          probe #(ex peer (str ordered "FOR UPDATE SKIP LOCKED"))]
+      (is (= [["one"]] (:rows (ex holder (str ordered "LIMIT 1 FOR UPDATE")))))
+      (is (= [["one"] ["two"] ["three"]] (:rows (probe))))
+      (ex holder "BEGIN")
+      (is (empty? (:rows (ex holder (str ordered "LIMIT 0 OFFSET 1 FOR UPDATE")))))
+      (is (= [["one"] ["two"] ["three"]] (:rows (probe))))
+      (is (= [["two"]] (:rows (ex holder (str ordered "LIMIT 1 OFFSET 1 FOR UPDATE")))))
+      (is (= [["three"]] (:rows (probe))))
+      (is (= [["three"]]
+             (:rows (ex peer (str ordered "LIMIT 1 FOR UPDATE SKIP LOCKED")))))
+      (ex holder "ROLLBACK")
+      (ex holder "CREATE TABLE dest(v text)")
+      (is (= "INSERT 0 1"
+             (:tag (ex holder (str "INSERT INTO dest(v) " ordered "LIMIT 1 FOR UPDATE")))))
+      (is (= [["one"]] (:rows (ex holder "SELECT v FROM dest"))))
+      (is (= [["one"] ["two"] ["three"]] (:rows (probe)))))))
+
+(deftest upsert-reads-unrelated-tables-at-statement-snapshot
+  (with-open [holder (mk-session)
+              peer (mk-session)]
+    (ex holder "CREATE TABLE target(k int PRIMARY KEY, v int)")
+    (ex holder "CREATE TABLE setting(n int)")
+    (ex holder "INSERT INTO target VALUES (1,1)")
+    (ex holder "INSERT INTO setting VALUES (5)")
+    (ex holder "BEGIN")
+    (ex holder "UPDATE target SET v=3 WHERE k=1")
+    (ex holder "UPDATE setting SET n=9")
+    (ex peer "BEGIN")
+    (let [r (run-after-holder-commit
+             holder peer (str "INSERT INTO target VALUES (1,8) ON CONFLICT(k) "
+                              "DO UPDATE SET v=(SELECT n FROM setting) "
+                              "WHERE target.v=3 RETURNING v"))]
+      (is (= [["5"]] (:rows r)))
+      (is (= "COMMIT" (:tag (ex peer "COMMIT")))))))
+
+(deftest locking-insert-source-preserves-projection-and-writer-hook
+  (with-open [session (mk-session)]
+    (ex session "CREATE SEQUENCE src_seq")
+    (ex session "CREATE TABLE dst(k int PRIMARY KEY,n bigint)")
+    (ex session "INSERT INTO dst VALUES(1,0)")
+    (is (= "23505" (:sqlstate
+                    (ex session (str "INSERT INTO dst(k,n) "
+                                     "SELECT id,nextval('src_seq') FROM t ORDER BY id FOR UPDATE")))))
+    (is (= [["1"]] (:rows (ex session "SELECT lastval()"))))
+    (with-open [holder (mk-session)]
+      (ex holder "BEGIN")
+      (ex holder "SELECT id FROM t WHERE id=2 FOR UPDATE")
+      (is (= "23505" (:sqlstate
+                      (ex session (str "INSERT INTO dst(k,n) "
+                                       "SELECT id,nextval('src_seq') FROM t ORDER BY id FOR UPDATE NOWAIT")))))
+      (is (= [["2"]] (:rows (ex session "SELECT lastval()"))))
+      (is (= "23505" (:sqlstate
+                      (ex session (str "INSERT INTO dst(k,n) SELECT x.id,"
+                                       "(SELECT max(y.id) FROM t y WHERE y.id=x.id) FROM t x "
+                                       "ORDER BY x.id FOR UPDATE NOWAIT")))))
+      (ex holder "ROLLBACK"))
+    (let [wrapped (atom 0)]
+      (with-open [h (pg/make-query-handler *conn* {:tx-wrap (fn [ops] (swap! wrapped inc) ops)})]
+        (is (= "INSERT 0 1" (:tag (ex h "INSERT INTO dst(k,n) SELECT id,0 FROM t WHERE id=2 FOR UPDATE"))))
+        (is (pos? @wrapped))))))

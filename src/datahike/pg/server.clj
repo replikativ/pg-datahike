@@ -804,7 +804,7 @@
    Falls back to `:count` for every non-upsert INSERT, which has no
    such atom."
   [parsed]
-  (let [base (if-let [a (:affected-count parsed)] @a (:count parsed))]
+  (let [base (if-let [a (:affected-count parsed)] @a (or (:count parsed) (count (:insert-candidates parsed))))]
     (max 0 (- (long (or base 0)) (long (or (:suppressed-count parsed) 0))))))
 
 (defn- note-suppressed
@@ -1227,7 +1227,8 @@
    same max-tx values, and an unkeyed ring can mistake another database's
    commit record for coverage of this one's window (masking a real gap)."
   [db]
-  (or (get-in (dbi/-config db) [:store :id]) ::default-db))
+  (let [config (dbi/-config db)]
+    [(get-in config [:store :id]) (:branch config)]))
 
 (defn- record-commit-writes!
   "Record one commit's write set. `prev-max-tx` is the max-tx of the
@@ -2522,7 +2523,7 @@
    maps. ON CONFLICT carries its candidates only as the tx-fn argument. Keep
    the same resolved candidate object in both positions so deferred-call
    identity cannot split during preparation."
-  [{:keys [insert-mode tx-data]} candidate]
+  [{:keys [insert-mode tx-data] :as parsed} candidate]
   (case insert-mode
     :on-conflict
     [(assoc (first tx-data) 2 [candidate])]
@@ -2538,7 +2539,10 @@
                           (vector? (nth entry 2 nil)))
                      (assoc entry 2 [candidate])
                      :else entry)))
-           tx-data)
+           ;; INSERT SELECT produces only entity maps, with no leading
+           ;; transaction functions. Traversal here would demand future rows.
+           (when-not (or (:insert-source-order parsed) (:insert-source-targets parsed))
+             tx-data))
      candidate)
 
     (throw (ex-info "INSERT plan has no candidate execution mode"
@@ -3252,8 +3256,7 @@
                        (plain-unique-specs base-db table-name constraint-plan))
         lookup (when (some #(= :catalog (:kind %)) unique-specs)
                  (unique-constraints/conflict-lookup base-db table-name))]
-    (loop [base-db base-db
-           candidates (:insert-candidates parsed)
+    (loop [candidates (:insert-candidates parsed)
            assignment-plans (:insert-assignment-plans parsed)
            prepared []
            conflict-state nil
@@ -3302,8 +3305,7 @@
                                   base-db table-name unique-specs lookup seen-unique candidate))
               replay-tx-data (when-not on-conflict?
                                (single-insert-candidate-tx-data parsed candidate))]
-          (recur (or (get-in next-conflict-state [::stmt/conflict-context :db]) base-db)
-                 (next candidates)
+          (recur (next candidates)
                  (next assignment-plans)
                  (if on-conflict?
                    prepared
@@ -3316,12 +3318,12 @@
                    next-conflict-state)
                  next-seen-unique))
         (if on-conflict?
-          (do
+          (let [db (or (get-in conflict-state [::stmt/conflict-context :db]) base-db)]
             (doseq [row (:mutated-rows conflict-state)]
               (row-constraints/validate-mutation!
-               base-db table-name row constraint-plan
+               db table-name row constraint-plan
                (:effective-rows conflict-state)
-               (row-eval/check-fn base-db)
+               (row-eval/check-fn db)
                nil))
             {:tx-data (:tx-data conflict-state)
              :row-refs (:row-refs conflict-state)
@@ -3609,23 +3611,25 @@
 
 (defn- lock-selected-rows [db tx-state {:keys [wait table]} rows]
   (let [session-id (:session-id @tx-state)
-        branches (inheritance/scan-branches db table)]
-    (into []
-          (keep (fn [row]
-                  (let [row (vec row)
-                        eid (peek row)
-                        owner [(db-ring-key db) (physical-row-owner db table branches eid)]]
-                    (if (= :acquired (acquire-lock! session-id owner eid))
-                      (do (swap! tx-state update :owned-locks (fnil conj #{}) [owner eid])
-                          (pop row))
-                      (case wait
-                        :skip nil
-                        ;; Blocking SELECT needs a fresh predicate and projection
-                        ;; after a wait. Preserve its existing error until then.
-                        (:block :nowait) (throw (ex-info "lock not available"
-                                                         {:error :lock-not-available
-                                                          :table table})))))))
-          rows)))
+        branches (inheritance/scan-branches db table)
+        db-key (db-ring-key db)]
+    ;; Consume one tuple per request from Limit. Clojure's chunked map/keep
+    ;; can acquire locks on rows past the last one requested by the caller.
+    (letfn [(step [rows]
+              (lazy-seq
+               (loop [rows (seq rows)]
+                 (when rows
+                   (let [row (vec (first rows))
+                         eid (peek row)
+                         owner [db-key (physical-row-owner db table branches eid)]]
+                     (if (= :acquired (acquire-lock! session-id owner eid))
+                       (do (swap! tx-state update :owned-locks (fnil conj #{}) [owner eid])
+                           (cons (pop row) (step (rest rows))))
+                       (if (= wait :skip)
+                         (recur (next rows))
+                         (throw (ex-info "lock not available"
+                                         {:error :lock-not-available :table table})))))))))]
+      (step rows))))
 
 (defn- fire-physical-after-triggers! [db op groups columns]
   (doseq [[owner rows] groups]
@@ -9271,16 +9275,20 @@
             [scalar-query scalar-in-args scalar-access]
             (restrict-to-scalar-order-candidates
              query-db exact-query exact-in-args
-             (:secondary-order-candidate parsed))
+             (when-not for-update (:secondary-order-candidate parsed)))
             [query in-args vector-access]
             (restrict-to-vector-candidates
              query-db scalar-query scalar-in-args
-             (cond-> (:secondary-candidate parsed)
-               (:secondary-candidate parsed)
-               (assoc :ef (or (:hnsw-ef-search @session-state) 40))))
+             (when-let [candidate (when-not for-update (:secondary-candidate parsed))]
+               (assoc candidate :ef (or (:hnsw-ef-search @session-state) 40))))
             run-query
             (fn [datalog args]
-              (let [safe-cap? (not (or having has-distinct? project-set for-update
+              (let [;; Keep lock identity out of plan output metadata and source arity.
+                    datalog (if-let [eid (:entity-var for-update)]
+                              (cond-> (update datalog :find conj eid)
+                                (seq (:with datalog)) (update :with #(filterv (partial not= eid) %)))
+                              datalog)
+                    safe-cap? (not (or having has-distinct? project-set for-update
                                        ;; Datahike's :with is how the SQL
                                        ;; lowering retains bag multiplicity.
                                        ;; Attaching :limit changes that shape
@@ -9334,10 +9342,10 @@
                              (< (count candidate-results) limit))
                       (run-query exact-query exact-in-args)
                       candidate-results)
-            results (if (and for-update (:table for-update))
-                      (lock-selected-rows query-db tx-state for-update results)
-                      results)
-            query (cond-> query (and for-update (:table for-update)) (update :find pop))
+            locking? (and for-update (:table for-update))
+            lock-rows (if locking?
+                        #(lock-selected-rows query-db tx-state for-update %)
+                        identity)
             ;; SQL requires: aggregate on empty result → one row with defaults
             ;; COUNT(*) → 0, SUM/AVG/MIN/MAX → NULL.
             ;; This applies ONLY when there is no GROUP BY — i.e.
@@ -9418,18 +9426,18 @@
             ;; ORDER BY spread LIMIT 2`): trimming here kept the first two
             ;; GROUPS, and sorting them afterwards could not bring back
             ;; the one that belonged.
-            results (if (or (limit-pushable? query parsed)
+            results (if (or (and locking? sql-order-by) (limit-pushable? query parsed)
                             (seq window-specs)
                             (seq post-window-order-by))
                       results
-                      (cond->> results
+                      (cond->> (lock-rows results)
                         offset (drop offset)
                         limit  (take limit)))
             results (if sql-order-by
                       (let [null-safe-cmp (null-safe-order-cmp sql-order-by)
                             k (when sql-limit
                                 (+ (long sql-limit) (long (or sql-offset 0))))
-                            use-top-k? (and k
+                            use-top-k? (and k (not locking?)
                                             (not fetch-with-ties?)
                                             (nil? having)
                                             (empty? window-specs)
@@ -9437,7 +9445,7 @@
                         (if use-top-k?
                           (cond->> (top-k-sort k null-safe-cmp results)
                             sql-offset (drop sql-offset))
-                          (let [sorted (sort null-safe-cmp results)]
+                          (let [sorted (lock-rows (sort null-safe-cmp results))]
                             ;; With window functions the OFFSET/LIMIT must wait:
                             ;; PostgreSQL evaluates a window over the whole
                             ;; result and only then trims, so trimming here made
@@ -9564,8 +9572,8 @@
             ;; an aggregate at all.
             [results find-aliases]
             (if (seq compound-exprs)
-              (stmt/apply-compound-projections results find-aliases query
-                                               in-args compound-exprs)
+              (stmt/apply-compound-projections results find-aliases query in-args compound-exprs
+                                               (:defer-source-projection? ctx))
               [results find-aliases])
             ;; `ORDER BY` an output that only exists now -- a window
             ;; function, or an expression over aggregates. The whole sort
@@ -9608,7 +9616,7 @@
             (let [[rs as] (stmt/resolve-correlated-rows
                            sql/parse-sql
                            (assoc parsed :find-aliases find-aliases)
-                           results query-db (dbi/-schema query-db))]
+                           results query-db (dbi/-schema query-db) (:defer-source-projection? ctx))]
               [rs as])
             ;; Plain DISTINCT deduplicates the concrete projected row. DISTINCT
             ;; ON was already handled by its ordered key prefix above.
@@ -9620,7 +9628,7 @@
             ;; survived WHERE/ORDER/OFFSET/LIMIT. INSERT ... SELECT bypasses
             ;; this result formatter and deliberately leaves the same markers
             ;; for ordered, one-candidate-at-a-time preparation.
-            results (mapv resolve-result-value results)]
+            results (if (:defer-source-projection? ctx) results (mapv resolve-result-value results))]
         {:results results :find-aliases find-aliases
          :query query :query-db query-db}))))
 
@@ -9776,6 +9784,18 @@
                   (.withColumnTypmods (nth sources 2)))
               result)))))))
 
+(defn- exec-locking-statement [execute ctx parsed]
+  ;; The wire opens a group through Sync (or the end of a simple message).
+  ;; Embedded execute has no group owner to release statement locks.
+  (if (and (or (:for-update parsed) (get-in parsed [:insert-source :source :for-update]))
+           (not (:in-tx? @(:tx-state ctx))))
+    (try
+      (execute ctx parsed)
+      (finally
+        (release-session-locks! (:session-id @(:tx-state ctx)))
+        (swap! (:tx-state ctx) assoc :owned-locks #{})))
+    (execute ctx parsed)))
+
 (defn- remap-tempids
   "Rewrite every string tempid in `form` (any string sitting in a
    `:db/id` position, plus every other occurrence of that same string —
@@ -9857,14 +9877,18 @@
   (let [source (:source insert-source)]
     (if (or (= :set-operation (:type source))
             (some #(let [v (get source %)] (if (coll? v) (seq v) v))
-                  [:having :has-aggregates? :window-specs :distinct-on-n
+                  [:for-update :having :has-aggregates? :window-specs :distinct-on-n
                    :post-window-order-by :fetch-with-ties?
                    ;; An unsorted LIMIT/OFFSET is the pair `exec-select`
                    ;; pushes into Datalog; the row-at-a-time path never
                    ;; saw it and inserted every row.
                    :limit :offset]))
-      (let [{:keys [rows]} (query-output (assoc ctx :db db) source)]
-        (assoc insert-source :source {:literal-rows (vec rows)}))
+      (let [source-ctx (cond-> (assoc ctx :db db)
+                         (:for-update source) (assoc :defer-source-projection? true))
+            {:keys [rows]} (query-output source-ctx source)]
+        (assoc insert-source :source (if (:for-update source)
+                                       {:literal-rows rows :locking-source? true}
+                                       {:literal-rows (vec rows)})))
       insert-source)))
 
 (defn- conflict-target-locker [conn tx-state session-state table base-db]
@@ -9874,7 +9898,9 @@
         catalog (delay (catalog-basis/capture base-db))]
     (when (and session-id (nil? (:origin-db base-db)))
       (fn [first-candidate? db eid]
-        (let [owner [(db-ring-key db) (physical-row-owner db table @branches eid)]]
+        (let [owner [(db-ring-key db) (physical-row-owner db table @branches eid)]
+              key [owner eid]
+              held? (contains? (:owned-locks @tx-state) key)]
           (lock-row-blocking! session-id tx-state owner eid row-lock-timeout-ms)
           (let [current (d/db conn)
                 begin (:begin-max-tx @tx-state)
@@ -9887,13 +9913,22 @@
                 (throw (ex-info "could not serialize access due to concurrent update"
                                 {:error :serialization-failure})))
               (assert-catalog-current! @catalog current)
+              ;; The key might now name a different entity. Discard just
+              ;; this probe’s lock and acquire the re-probed target afresh.
+              (when-not held?
+                (swap! lock-registry #(if (= session-id (get % key)) (dissoc % key) %))
+                (swap! tx-state update :owned-locks disj key))
               (swap! tx-state assoc :speculative-db current :begin-max-tx end)
               current)))))))
 
+(defn- check-insert-source-identities! [parsed db]
+  (when (and (:insert-source parsed) (not (:override-system? parsed)))
+    (let [attrs (get-in parsed [:insert-source :source-attrs])]
+      (reject-explicit-always-identities! [(zipmap attrs (repeat nil))] (:table parsed) db))))
+
 (defn- exec-insert
   [ctx parsed]
-  (let [{:keys [conn tx-state session-state]} ctx
-        override-system? (:override-system? parsed)]
+  (let [{:keys [conn tx-state session-state]} ctx]
     (cond
       (:in-tx? @tx-state)
       (try
@@ -9906,14 +9941,12 @@
               source-db (or (:enriched-db parsed)
                             (get-in parsed [:insert-source :source :enriched-db])
                             spec-db)
+              _ (check-insert-source-identities! parsed spec-db)
               parsed (if source?
                        (stmt/materialize-insert-select
                         (with-executed-source ctx source-db (:insert-source parsed))
                         source-db resolver)
                        parsed)
-              _ (when (and source? (not override-system?))
-                  (reject-explicit-always-identities!
-                   (:tx-data parsed) (:table parsed) spec-db))
               table-name (:table parsed)
               prepared0 (prepare-insert-candidates
                          parsed spec-db resolver
@@ -10043,14 +10076,12 @@
             source-db (or (:enriched-db parsed)
                           (get-in parsed [:insert-source :source :enriched-db])
                           db)
+            _ (check-insert-source-identities! parsed db)
             parsed (if source?
                      (stmt/materialize-insert-select
                       (with-executed-source ctx source-db (:insert-source parsed))
                       source-db resolver)
-                     parsed)
-            _ (when (and source? (not override-system?))
-                (reject-explicit-always-identities!
-                 (:tx-data parsed) (:table parsed) db))]
+                     parsed)]
         (execute-insert
          conn parsed nextval-resolver call-seen
          :tx-wrap (:tx-wrap ctx))))))
@@ -15786,8 +15817,7 @@
 (defonce ^:private fallback-unique-admissions (atom {}))
 
 (defn- unique-admission-key [conn]
-  (let [config (dbi/-config (d/db conn))]
-    [(get-in config [:store :id]) (:branch config)]))
+  (db-ring-key (d/db conn)))
 
 (defn- forget-unique-admissions! [admissions store-id branch]
   (swap! admissions
@@ -16900,6 +16930,7 @@
                                      (not *snapshot-db*)
                                      (not (:in-tx? @tx-state))
                                      (or (contains? write-parse-types (:type parsed))
+                                         (:for-update parsed)
                                          (and (#{:simple-multi :extended} *implicit-tx-group*)
                                               (copy-from? parsed))))
                             (open-implicit-tx! ctx))
@@ -16944,11 +16975,12 @@
                                                                   (:in-tx? @tx-state))
                                                          (swap! tx-state assoc :aborted? true))
                                                        r)
-                              :select                (exec-select
+                              :select                (exec-locking-statement
+                                                      exec-select
                                                       (assoc ctx :reuse-statement-catalogs?
                                                              (nil? *cached-parsed*))
                                                       parsed)
-                              :insert                (exec-insert ctx parsed)
+                              :insert                (exec-locking-statement exec-insert ctx parsed)
                             ;; Templated simple-protocol UPDATE/DELETE ride
                             ;; the prepared-statement machinery: the exec
                             ;; paths re-translate WHERE and evaluate SET
