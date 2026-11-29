@@ -25,7 +25,8 @@
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port*
         "/prepared_oids?user=x&password=x&sslmode=disable&binaryTransfer=false"
-        (case mode :sql "&preferQueryMode=simple" :unnamed "&prepareThreshold=0" "&prepareThreshold=5"))))
+        ;; Keep the original named statement across DDL to exercise server revalidation.
+        (case mode :sql "&preferQueryMode=simple" :unnamed "&prepareThreshold=0" "&prepareThreshold=5&flushCacheOnDdl=false"))))
 
 (defn- rows [^java.sql.ResultSet rs]
   (let [n (.getColumnCount (.getMetaData rs))]
