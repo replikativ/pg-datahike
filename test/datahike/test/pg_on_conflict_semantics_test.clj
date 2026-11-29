@@ -21,7 +21,9 @@
    Expectations captured from PostgreSQL 17 by differential testing."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [datahike.api :as d]
-            [datahike.pg.server :as pg])
+            [datahike.pg.server :as pg]
+            [datahike.pg.sql :as sql]
+            [datahike.pg.sql.template :as template])
   (:import [datahike.pg PgWireServer$QueryResult]))
 
 (def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
@@ -834,3 +836,47 @@
     (run "BEGIN")
     (is (re-find #"statement first" (or (err q) "")))
     (run "ROLLBACK")))
+
+(deftest typed-upsert-batches-own-their-results-and-defaults
+  (is (nil? (err "CREATE TABLE bound_item (id serial PRIMARY KEY, code varchar, label varchar DEFAULT 'default')")))
+  (is (nil? (err "CREATE UNIQUE INDEX bound_code_uniq ON bound_item(code)")))
+  (let [command (fn [tuples] (str "INSERT INTO bound_item(code,label) VALUES " tuples
+                                  " ON CONFLICT(code) DO UPDATE SET label=excluded.label RETURNING id,code,label"))
+        a (command "('a',NULL)")
+        b (command "('a','O''Brien'),('b','two')")
+        db (d/db *conn*)]
+    (binding [sql/*parse-cache* (java.util.HashMap.)]
+      (let [p (sql/parse-sql a (:schema db) db true)
+            size (.size ^java.util.Map sql/*parse-cache*)
+            q (sql/parse-sql b (:schema db) db true)]
+        (is (pos? size))
+        (is (= size (.size ^java.util.Map sql/*parse-cache*)))
+        (is (not (identical? (:row-refs p) (:row-refs q))))
+        (is (not (identical? (:affected-count p) (:affected-count q))))
+        (is (= [1 2] (mapv :count [p q])))))
+    (is (= [["1" "a" nil]] (rows a)))
+    (is (= [["1" "a" "O'Brien"] ["3" "b" "two"]] (rows b)))
+    (is (some? (err (command "('bad'\u2003,'value')"))))
+    (is (some? (err (command "('bad','value'),/* outer /* inner */ tail */('bad2','value')"))))
+    (is (= "BEGIN" (tag "BEGIN")))
+    (is (= [["4" "c" "three"]] (rows (command "('c','three')"))))
+    (is (= "ROLLBACK" (tag "ROLLBACK")))
+    (is (= [["5" "c" nil]] (rows (command "('c',NULL)"))))
+    (is (nil? (err "DROP INDEX bound_code_uniq")))
+    (is (= "42P10" (.sqlstate (run a))))))
+
+(deftest literal-upsert-shapes-preserve-value-and-syntax-boundaries
+  (let [shape #(template/upsert-values
+                (str "INSERT INTO t(id,title,n) VALUES " % " ON CONFLICT(id) DO NOTHING"))
+        batch (shape "(1,'it''s (?, ok)',NULL),(2,'two',3)")]
+    (is (= [[1 "it's (?, ok)" nil] [2 "two" 3]]
+           (:rows batch)))
+    (is (= "INSERT INTO t(id,title,n) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING"
+           (:shape batch)
+           (:shape (shape "(4,'single',5)"))))
+    (is (= [[1 "a\u2003b" 2]] (:rows (shape "\t(1,\r\n'a\u2003b',2)"))))
+    (doseq [rows ["(1,DEFAULT,2)" "(1,'a'::varchar,2)" "(1,(SELECT 'a'),2)"
+                  "(1,'a',2,)" "(1,'a',2),('b',3)" "(1,?,2)" "(1,'a',2),"
+                  "\u2003(1,'a',2)" "(1\u2003,'a',2)" "(1,\u001f'a',2)"
+                  "(1,'a',2)\u2003" "(1,'a',2),/* outer /* inner */ tail */(2,'b',3)"]]
+      (is (nil? (shape rows)) rows))))

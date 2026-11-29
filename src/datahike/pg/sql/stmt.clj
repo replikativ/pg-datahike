@@ -10056,6 +10056,24 @@
                                   :generated-default? true})))
              attrs defaults))
 
+(def ^:dynamic *compile-upsert-values?* false)
+
+(defn bind-upsert-values
+  "Build one execution from a catalog-bound VALUES shape. Allocate result
+   counters, sequence markers and the writer callback for this command."
+  [{:keys [conflict columns markers defaults returning alias]} rows db]
+  (let [attrs (mapv (fn [row]
+                      (populate-insert-sequence-defaults
+                       (into (reduce (fn [attrs [[attr input-type] value]]
+                                       (assoc attrs attr (coerce-insert-value value attr (:schema conflict)
+                                                                              db input-type)))
+                                     {} (map vector columns row))
+                             markers)
+                       defaults))
+                    rows)]
+    (assoc (on-conflict-result attrs (count rows) returning conflict)
+           :alias alias :param-count 0 :param-oids {})))
+
 (defn- validate-insert-row-width! [target-count row]
   (let [value-count (count row)]
     (when (not= target-count value-count)
@@ -10782,10 +10800,19 @@
                             row-attrs)
             result
             (if conflict-action
-              (on-conflict-result
-               row-attrs (count rows) nil
-               (conflict-plan conflict-action conflict-target table-name ns
-                              schema db target-alias))
+              (let [conflict (conflict-plan conflict-action conflict-target table-name ns schema db target-alias)]
+                (if (and *compile-upsert-values?* (not partial?) (empty? temp-table-map)
+                         (empty? ancestor-db-tables) (nil? (:runtime-plan conflict))
+                         (= 1 (count row-exprs)) (seq columns)
+                         (every? #(instance? JdbcParameter %) (first row-exprs)))
+                  {:type :insert
+                   :upsert-values {:conflict conflict
+                                   :columns (mapv (fn [{:keys [attr]}]
+                                                    [attr (params/column-input-type (d/entity db attr))])
+                                                  targets)
+                                   :markers (if has-marker? {marker true} {})
+                                   :defaults sequence-defaults}}
+                  (on-conflict-result row-attrs (count rows) nil conflict)))
           ;; No ON CONFLICT — normal INSERT.
           ;;
           ;; PG semantics: a duplicate value on any unique constraint

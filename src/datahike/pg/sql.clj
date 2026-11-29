@@ -46,6 +46,7 @@
             [datahike.pg.sql.oid-infer :as oid]
             [datahike.pg.sql.params :as params]
             [datahike.pg.sql.stmt :as stmt]
+            [datahike.pg.sql.anchor-binding :as anchor]
             [datahike.pg.sql.template :as template]
             [datahike.pg.sql.virtual-db :as virtual-db]
             [datahike.pg.types :as types])
@@ -2755,6 +2756,27 @@
            :sqlstate classified-code
            :error-fields classified-fields})))))
 
+(defn- literal-upsert [{:keys [shape rows]} schema db clock-read? cache-key]
+  (when (and cache-key (instance? datahike.db.DB db) (= :write (:schema-flexibility (dbi/-config db)))
+             (empty? params/*temp-table-map*) (nil? params/*session-relations*)
+             (not params/*analysis-only?*) (not params/*nested-parse?*))
+    (let [key (assoc cache-key 1 [::upsert shape])
+          program (or (cache-get *parse-cache* key)
+                      (let [session? (atom false)
+                            p (binding [stmt/*compile-upsert-values?* true
+                                        params/*session-dependent?* session?]
+                                (parse-sql* shape schema db))]
+                        (when (and (:upsert-values p) (cacheable-parse? p)
+                                   (not (:override-system? p)) (not @session?) (not @clock-read?))
+                          (cache-put! *parse-cache* key
+                                      (merge (:upsert-values p) (select-keys p [:returning :alias]))))))]
+      (when program
+        (try (stmt/bind-upsert-values program rows db)
+             ;; Let the ordinary parser report invalid input on its original SQL.
+             (catch Exception e
+               (when (= "57014" (first (errors/classify-exception e))) (throw e))
+               nil))))))
+
 (defn- templated-parse
   "Lexical INSERT-VALUES fast path. Returns a parsed result on
    success, or nil if the templater rejected the SQL (caller falls
@@ -2774,43 +2796,46 @@
       keyed on the column's `:db/valueType`. ~10 µs/row vs ~400 µs
       for translate-insert per call.
 
+   Literal upserts bind an immutable target and conflict descriptor.
+
    Skip-conditions:
      - non-INSERT or INSERT … SELECT shapes (template-insert-sql
        returns nil),
-     - ON CONFLICT clauses (template-insert-sql bails),
      - SQL with existing `?` / `$N` placeholders (would scramble
        param indices),
      - empty literal capture (no win),
      - any literal token the parser can't safely reduce."
-  [^String sql schema db clock-read?]
+  [^String sql schema db clock-read? cache-key]
   (when (nil? params/*bound-params*)
     (when-not (params/has-param-marker? sql)
       (when-let [tem (template/template-insert-sql sql)]
-        (when (seq (:literals tem))
-          (let [bound (mapv template/parse-literal-token (:literals tem))]
-            (when-not (some template/templater-fail? bound)
-              (try
-                (let [tem-sql (:templated tem)
-                      cache (when (cacheable-sql-size? (:templated tem)) *parse-cache*)
-                      cache-key (when cache (translation-cache-key tem-sql schema db))
-                      placeholder-parsed
-                      (or (when cache (cache-get cache cache-key))
-                          (let [p (parse-sql* tem-sql schema db)]
-                            (when (and cache (not @clock-read?) (cacheable-parse? p))
-                              (cache-put! cache cache-key p))
-                            p))]
-                  (when (and placeholder-parsed
-                             (= :insert (:type placeholder-parsed))
-                             (not (contains? placeholder-parsed :insert-assignment-plans))
-                             (vector? (:tx-data placeholder-parsed)))
+        (if (:rows tem)
+          (literal-upsert tem schema db clock-read? cache-key)
+          (when (seq (:literals tem))
+            (let [bound (mapv template/parse-literal-token (:literals tem))]
+              (when-not (some template/templater-fail? bound)
+                (try
+                  (let [tem-sql (:templated tem)
+                        cache (when (cacheable-sql-size? (:templated tem)) *parse-cache*)
+                        cache-key (when cache (translation-cache-key tem-sql schema db))
+                        placeholder-parsed
+                        (or (when cache (cache-get cache cache-key))
+                            (let [p (parse-sql* tem-sql schema db)]
+                              (when (and cache (not @clock-read?) (cacheable-parse? p))
+                                (cache-put! cache cache-key p))
+                              p))]
+                    (when (and placeholder-parsed
+                               (= :insert (:type placeholder-parsed))
+                               (not (contains? placeholder-parsed :insert-assignment-plans))
+                               (vector? (:tx-data placeholder-parsed)))
                     ;; Enrich the schema with pg metadata (NUMERIC(p,s)
                     ;; scale, array-elem) so the fast-path literal coercion
                     ;; rounds/pads numerics to their declared scale — same as
                     ;; translate-insert's slow path. Memoised per schema.
-                    (when-let [substituted (template/typed-substitute
-                                            placeholder-parsed
-                                            (:literals tem)
-                                            (stmt/enrich-schema-with-pg-array-meta schema db))]
+                      (when-let [substituted (template/typed-substitute
+                                              placeholder-parsed
+                                              (:literals tem)
+                                              (stmt/enrich-schema-with-pg-array-meta schema db))]
                       ;; Reset placeholder counts on the substituted result
                       ;; — pgjdbc parsed the ORIGINAL SQL (no `?`) and pre-
                       ;; sized its SimpleParameterList for that. If we
@@ -2821,10 +2846,10 @@
                       ;; The templated SQL's placeholders are already bound
                       ;; (typed-substitute resolved them); from the client's
                       ;; perspective there are no params to describe.
-                      (assoc substituted
-                             :param-count 0
-                             :param-oids {}))))
-                (catch Throwable _ nil)))))))))
+                        (assoc substituted
+                               :param-count 0
+                               :param-oids {}))))
+                  (catch Throwable _ nil))))))))))
 
 (def ^:private unsupported-op-chars
   "Characters that can only appear in an OPERATOR position and that we
@@ -3027,16 +3052,22 @@
          ;; PostgreSQL keys a prepared plan on its declared parameter
          ;; types for the same reason.
              cache-key (when cache (translation-cache-key sql schema db))
-             cached (when cache (cache-get cache cache-key))]
+             cached (when cache (cache-get cache cache-key))
+             anchor-list (when (and cache (nil? cached) execution-inputs?
+                                    (not params/*analysis-only?*) (not params/*nested-parse?*))
+                           (anchor/literal-list sql))
+             anchor-key (when anchor-list (assoc cache-key 1 (:shape anchor-list)))
+             anchor-plan (when anchor-key (cache-get cache anchor-key))]
          (cond
            cached cached
+           anchor-plan (anchor/bind-values anchor-plan (:values anchor-list))
 
            :else
        ;; Lexical validation runs BEFORE templating: parameterize-numbers
        ;; would rewrite `SELECT 42#` to `SELECT $1#` and hand JSqlParser
        ;; a shape whose `#` is even harder to see.
            (let [result (or (unsupported-operator-error sql)
-                            (templated-parse sql schema db clock-read?)
+                            (templated-parse sql schema db clock-read? cache-key)
                             (let [session? (atom false)
                                   mat-params? (atom false)
                    ;; `FROM ONLY t` excludes the tables that inherit from
@@ -3066,6 +3097,8 @@
                                            (and @mat-params? (map? parsed))
                                            (assoc :materialisation-params? true))]
                               (when (and cache (not @clock-read?) (cacheable-parse? parsed))
-                                (cache-put! cache cache-key parsed))
+                                (if-let [program (when anchor-key (anchor/prepare parsed (:values anchor-list)))]
+                                  (cache-put! cache anchor-key program)
+                                  (cache-put! cache cache-key parsed)))
                               parsed))]
              (cond-> result @clock-read? (assoc :uses-input-clock? true)))))))))

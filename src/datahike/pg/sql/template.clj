@@ -279,14 +279,8 @@
 
 (defn- has-on-conflict?
   "True if the SQL contains an ON CONFLICT clause outside string
-   literals or comments. ON CONFLICT routes through translate-insert's
-   alternate `:db.fn/call`, which maintains a `:row-refs` atom that
-   RETURNING reads back after the transact. That atom is per-parse
-   mutable state the templated path — whose whole point is reusing one
-   cached parsed map across calls — can't share safely (`cacheable-parse?`
-   excludes `:row-refs` for the same reason). Bail and use full parse-sql
-   for these. (The row maps themselves ARE reachable: they travel as
-   `:db.fn/call` args, not closure captures.)"
+   literals or comments. Conflict statements use a dedicated descriptor
+   so each execution can allocate its own RETURNING state."
   [^String s]
   (let [n (.length s)]
     (loop [i 0]
@@ -303,7 +297,7 @@
         true
         :else (recur (inc i))))))
 
-(defn template-insert-sql
+(defn- plain-insert-values
   "Lexically transform an INSERT statement of the shape
 
      INSERT INTO t [( cols )] VALUES (lit, …) [, (lit, …)] [tail]
@@ -322,38 +316,37 @@
    rest of the string as-is."
   [^String sql]
   (try
-    (when-not (has-on-conflict? sql)
-      (let [v-end (find-values-start sql)]
-        (when (>= v-end 0)
-          (let [n (.length sql)
-                sb (StringBuilder. ^String (subs sql 0 v-end))
-                lits (ArrayList.)]
-            (loop [i (skip-ws sql v-end) first-row? true]
-              (cond
-                (>= i n)
-                {:templated (.toString sb) :literals (vec lits)}
+    (let [v-end (find-values-start sql)]
+      (when (>= v-end 0)
+        (let [n (.length sql)
+              sb (StringBuilder. ^String (subs sql 0 v-end))
+              lits (ArrayList.)]
+          (loop [i (skip-ws sql v-end) first-row? true]
+            (cond
+              (>= i n)
+              {:templated (.toString sb) :literals (vec lits)}
 
-                (= (.charAt sql i) \()
-                (let [_ (when-not first-row? (.append sb ", "))
-                      _ (.append sb "(")
-                      [row-content end] (template-values-row sql (inc i) lits)
-                      _ (.append sb row-content)
-                      _ (.append sb ")")
-                      j (skip-ws sql end)]
-                  (cond
-                    (>= j n)
-                    {:templated (.toString sb) :literals (vec lits)}
+              (= (.charAt sql i) \()
+              (let [_ (when-not first-row? (.append sb ", "))
+                    _ (.append sb "(")
+                    [row-content end] (template-values-row sql (inc i) lits)
+                    _ (.append sb row-content)
+                    _ (.append sb ")")
+                    j (skip-ws sql end)]
+                (cond
+                  (>= j n)
+                  {:templated (.toString sb) :literals (vec lits)}
 
-                    (= (.charAt sql j) \,)
-                    (recur (skip-ws sql (inc j)) false)
+                  (= (.charAt sql j) \,)
+                  (recur (skip-ws sql (inc j)) false)
 
                   ;; Not a comma — anything else (RETURNING, ON CONFLICT,
                   ;; trailing `;`, whitespace+EOL, …) is the tail. Emit
                   ;; verbatim and stop.
-                    :else
-                    (do (.append sb " ")
-                        (.append sb (subs sql j))
-                        {:templated (.toString sb) :literals (vec lits)})))
+                  :else
+                  (do (.append sb " ")
+                      (.append sb (subs sql j))
+                      {:templated (.toString sb) :literals (vec lits)})))
 
               ;; We expected a `(` to start the next row but found
               ;; something else (most often this is INSERT … SELECT …
@@ -361,7 +354,7 @@
               ;; literal "VALUES" keyword inside a comment or quoted
               ;; identifier — find-values-start already filters those,
               ;; but bail conservatively).
-                :else nil))))))
+              :else nil)))))
     (catch Throwable _ nil)))
 
 (def ^:private templater-fail (Object.))
@@ -434,6 +427,71 @@
    parse-sql for this statement'."
   [v]
   (identical? v templater-fail))
+
+(defn- simple-cell [token]
+  (let [{:keys [type text value]} token]
+    (cond
+      (and (= :string type) (str/starts-with? text "'")
+           (not (str/includes? text "\\"))) value
+      (and (= :number type) (re-matches #"[0-9]+" text)) (or (parse-long text) templater-fail)
+      (= :ident type) (case (str/lower-case text)
+                        "null" nil "true" true "false" false templater-fail)
+      :else templater-fail)))
+
+(defn- literal-tuple [body [opening & tokens] start]
+  (when (and (= "(" (:text opening))
+             (cls/parser-whitespace-only? body start (:pos opening)))
+    (loop [[cell delimiter & more] tokens row [] start (:end opening)]
+      (let [value (simple-cell cell)]
+        (when (and (not (templater-fail? value)) delimiter
+                   (cls/parser-whitespace-only? body start (:pos cell))
+                   (cls/parser-whitespace-only? body (:end cell) (:pos delimiter)))
+          (case (:text delimiter)
+            "," (recur more (conj row value) (:end delimiter))
+            ")" [(conj row value) delimiter more]
+            nil))))))
+
+(defn- column-list-header? [sql]
+  (let [[insert into-token table open & rest] (cls/tokenize sql)
+        ident? #(contains? #{:ident :quoted} (:type %))]
+    (and (= ["insert" "into"] (mapv #(some-> % :text str/lower-case) [insert into-token]))
+         (ident? table) (= "(" (:text open))
+         (loop [[col separator & after] rest]
+           (and (ident? col)
+                (case (:text separator)
+                  "," (recur after)
+                  ")" (and (= 1 (count after)) (= "values" (str/lower-case (:text (first after)))))
+                  false))))))
+
+(defn upsert-values
+  "Recognize ordinary literal tuples. Preserve the full target and conflict
+   clause as SQL and compile a single tuple irrespective of batch size."
+  [^String sql]
+  (let [start (find-values-start sql)]
+    (when (and (pos? start) (column-list-header? (subs sql 0 start)))
+      (let [body (subs sql start)]
+        (loop [tokens (cls/tokenize body) rows [] previous-end 0]
+          (when-let [[row closing [delimiter & more]] (literal-tuple body tokens previous-end)]
+            (when (and delimiter
+                       (or (empty? rows) (= (count row) (count (first rows))))
+                       (cls/parser-whitespace-only? body (:end closing) (:pos delimiter)))
+              (let [rows (conj rows row)]
+                (cond
+                  (= "," (:text delimiter)) (recur more rows (long (:end delimiter)))
+                  (and (= "on" (some-> delimiter :text str/lower-case))
+                       (= "conflict" (some-> more first :text str/lower-case)))
+                  {:rows rows
+                   :shape (str (subs sql 0 start) " ("
+                               (str/join "," (repeat (count row) "?")) ") "
+                               (subs body (:pos delimiter)))})))))))))
+
+(defn template-insert-sql
+  "Compile the lexical shape of ordinary VALUES or a literal ON CONFLICT batch."
+  [^String sql]
+  (when (re-find #"(?i)^\s*insert\s" sql)
+    (if (has-on-conflict? sql)
+      (upsert-values sql)
+      (plain-insert-values sql))))
 
 (defn- collect-attr-by-idx
   "Walk parsed.tx-data: for each `{:idx N}` ParamRef found as a value
