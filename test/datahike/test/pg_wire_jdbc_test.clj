@@ -827,6 +827,22 @@
           (is (= expected-builds @builds))))
       (.execute reader "ROLLBACK"))))
 
+(deftest historical-read-after-reusing-an-ordinary-command-view
+  (with-open [a (open {}) b (open {})
+              reader (.createStatement a) writer (.createStatement b)]
+    (.execute reader "BEGIN")
+    (.executeUpdate reader "UPDATE t SET age = 40 WHERE id = 1")
+    (.executeUpdate writer "UPDATE t SET age = 26 WHERE id = 2")
+    (is (= 40 (scalar-int reader "SELECT age FROM t WHERE id = 1")))
+    (let [cutoff (java.time.Instant/ofEpochMilli (System/currentTimeMillis))]
+      ;; Datahike txInstants have millisecond resolution. Ensure the
+      ;; historical command starts strictly after the cutoff.
+      (while (<= (System/currentTimeMillis) (.toEpochMilli cutoff))
+        (Thread/sleep 1))
+      (is (= 30 (scalar-int reader (str "SELECT age FROM t FOR SYSTEM_TIME AS OF '"
+                                        cutoff "' WHERE id = 1")))))
+    (.execute reader "ROLLBACK")))
+
 (deftest read-committed-composite-key-overlay
   (with-open [a (open {}) b (open {})
               reader (.createStatement a) writer (.createStatement b)]

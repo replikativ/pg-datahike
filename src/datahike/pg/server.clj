@@ -6302,20 +6302,21 @@
    42P02."
   false)
 
-(defn- same-committed-basis? [base prior]
+(defn- same-committed-basis? [base prior ordinary-read?]
   ;; d/db can return a fresh DB object for the same commit. Both bases
   ;; come from this transaction's connection, before temporal selection.
   (or (identical? base prior)
-      (and (instance? datahike.db.DB prior)
+      (and ordinary-read?
+           (instance? datahike.db.DB prior)
            (instance? datahike.db.DB base)
            (= (:max-tx base) (:max-tx prior))
            (when-some [id (d/commit-id base)]
              (= id (d/commit-id prior))))))
 
-(defn- refresh-read-view! [base tx-state {:keys [tx-buffer speculative-db read-view-cache]}]
+(defn- refresh-read-view! [base tx-state {:keys [tx-buffer speculative-db read-view-cache]} ordinary-read?]
   (if (and (seq tx-buffer) (read-view/covered? tx-buffer))
     (let [[prior-db prior-buffer prior-view] read-view-cache]
-      (if (and (identical? tx-buffer prior-buffer) (same-committed-basis? base prior-db))
+      (if (and (identical? tx-buffer prior-buffer) (same-committed-basis? base prior-db ordinary-read?))
         prior-view
         (let [view (read-view/materialize base tx-buffer speculative-db)]
           (swap! tx-state assoc :read-view-cache [base tx-buffer view])
@@ -6346,7 +6347,12 @@
         base (when eligible? (d/db conn))
         view (when (and base (> (long (:max-tx base)) (long begin-max-tx))
                         (or (nil? sql) (reads-command-view? sql)))
-               (try (refresh-read-view! base tx-state state)
+               ;; A rematerialized overlay has its own txInstant. Temporal
+               ;; reads must retain their original basis selection semantics.
+               (try (refresh-read-view! base tx-state state
+                                        (and (nil? override)
+                                             (not-any? @session-state
+                                                       [:as-of :since :history :valid-at :valid-between])))
                     (catch Exception e
                       (let [[code message fields] (errors/classify-exception e)]
                         (throw (PgWireServer$PgProtocolException. code message fields))))))]
