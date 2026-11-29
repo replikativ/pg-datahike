@@ -86,3 +86,39 @@
                           :let [p (get procs name)]]
                       [name [(:args p) (:ret p)]]))))
     (is (= (long (Math/abs (.hashCode "vector_dims"))) (:oid (get procs "vector_dims"))))))
+
+(deftest routine-name-probes-read-all-overloads-from-the-visible-catalog
+  (with-catalog
+    (fn [conn ^PgWireServer$QueryHandler h]
+      (let [sql (str "SELECT p.provolatile FROM pg_proc p WHERE p.proname='f_leak' "
+                     "AND p.pronamespace=current_schema::regnamespace AND p.pronargs=1")
+            candidates (filter #(= "length" (:proname %)) (regoid/routines nil))
+            full regoid/routines
+            calls (atom [])
+            prepared (.parse h sql (int-array 0))
+            run (fn []
+                  (let [^PgWireServer$QueryResult r (.executePrepared h prepared (object-array [nil]))]
+                    (is (nil? (.error r)))
+                    (mapv vec (.rows r))))]
+        (with-redefs [regoid/routines (fn
+                                        ([db] (swap! calls conj :all) (full db))
+                                        ([db name] (swap! calls conj name) (full db name)))]
+          (is (= [] (rows h "SELECT proname FROM pg_proc WHERE proname='word_similarity'")))
+          (is (= (sort (map :oid candidates))
+                 (sort (map #(parse-long (first %))
+                            (rows h "SELECT oid FROM pg_catalog.pg_proc WHERE proname='length'")))))
+          (is (= [] (run)))
+          (rows h "BEGIN")
+          (rows h "SAVEPOINT before_routine")
+          (rows h "CREATE FUNCTION f_leak(v integer) RETURNS integer LANGUAGE sql AS 'SELECT v'")
+          (is (= [["v"]] (run)))
+          (rows h "ROLLBACK TO SAVEPOINT before_routine")
+          (is (= [] (run)))
+          (rows h "COMMIT")
+          (is (every? (set @calls) ["word_similarity" "length" "f_leak"]))
+          (is (not-any? #{:all} @calls)))
+        (is (= #{"now" "random"}
+               (set (map first (rows h "SELECT proname FROM pg_proc WHERE proname='now' OR proname='random'")))))
+        (rows h "CREATE FUNCTION valid_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1'")
+        (d/transact conn [{:datahike.pg.function/name "incomplete_probe"}])
+        (is (= [] (rows h "SELECT proname FROM pg_proc WHERE proname='incomplete_probe'")))))))

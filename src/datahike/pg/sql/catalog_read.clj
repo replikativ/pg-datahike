@@ -5,6 +5,7 @@
             [datahike.core :as dc]
             [datahike.pg.catalog.foreign-keys :as foreign-keys]
             [datahike.pg.catalog.objects :as objects]
+            [datahike.pg.catalog.regoid :as regoid]
             [datahike.pg.schema :as schema]
             [datahike.pg.sql.catalog :as catalog]
             [datahike.pg.sql.catalog-constraint-read :as constraint-read]
@@ -110,42 +111,7 @@
 (def ^:private columns-table "information_schema_columns")
 
 (def ^:private scoped-declarations
-  (delay (d/db-with @declarations (vec (catalog/catalog-schema-for* columns-table)))))
-
-(defn- column-name-predicate [expr]
-  (when (instance? EqualsTo expr)
-    (let [left (.getLeftExpression ^EqualsTo expr)
-          right (.getRightExpression ^EqualsTo expr)]
-      (when (and (instance? Column left) (nil? (.getArrayConstructor ^Column left))
-                 (= "table_name" (params/unquote-ident (.getColumnName ^Column left)))
-                 (instance? StringValue right) (nil? (.getPrefix ^StringValue right)))
-        (.getNotExcapedValue ^StringValue right)))))
-
-(def ^:private column-fields
-  (delay (into #{} (map (comp name :db/ident)) (catalog/catalog-schema-for* columns-table))))
-
-(defn- columns-plan [^PlainSelect stmt]
-  (let [table (.getFromItem stmt)
-        predicate (.getWhere stmt)]
-    (when (and (instance? Table table) (empty? (.getJoins stmt))
-               (= columns-table (catalog/catalog-table-name table) (ctx/inference-table-name table))
-               (every? (fn [^SelectItem item]
-                         (let [c (.getExpression item)]
-                           (and (instance? Column c) (nil? (.getArrayConstructor ^Column c))
-                                (contains? @column-fields (params/unquote-ident (.getColumnName ^Column c))))))
-                       (.getSelectItems stmt)))
-      (let [terms (if (instance? AndExpression predicate)
-                    [(.getLeftExpression ^AndExpression predicate)
-                     (.getRightExpression ^AndExpression predicate)]
-                    [predicate])]
-        (when (every? #(or (column-name-predicate %)
-                           (and (instance? EqualsTo %)
-                                (= "table_schema" (some-> (.getLeftExpression ^EqualsTo %)
-                                                          str str/lower-case))
-                                (= "current_schema" (some-> (.getRightExpression ^EqualsTo %)
-                                                            str str/lower-case)))) terms)
-          (when-let [name (some column-name-predicate terms)]
-            {:column-relation name}))))))
+  (delay (d/db-with @declarations (vec (mapcat catalog/catalog-schema-for* [columns-table "pg_proc"])))))
 
 (def ^:private attribute-fields
   #{:pg_attribute/attname :pg_attribute/attnotnull :pg_attribute/attnum
@@ -219,7 +185,50 @@
           (map (fn [name]
                  [name (conj (mapv :db/ident (catalog/catalog-schema-for* name))
                              (schema/row-marker-attr name))]))
-          ["pg_class" "pg_attribute" "pg_constraint" "pg_description" columns-table])))
+          ["pg_class" "pg_attribute" "pg_constraint" "pg_description" "pg_proc" columns-table])))
+
+(def ^:private named-inputs
+  {columns-table {:key :information_schema_columns/table_name :plan-key :column-relation
+                  :namespace :information_schema_columns/table_schema}
+   "pg_proc" {:key :pg_proc/proname :plan-key :routine-name
+              :namespace-oid :pg_proc/pronamespace :arity :pg_proc/pronargs}})
+
+(defn- named-input-plan
+  "A mandatory equality bounds a single catalog scan. Projected columns and
+   the remaining equalities still go through normal translation and execution."
+  [^PlainSelect stmt table-name]
+  (let [table (.getFromItem stmt)
+        spec (get named-inputs table-name)]
+    (when (and spec (instance? Table table) (empty? (.getJoins stmt))
+               (= table-name (catalog/catalog-table-name table) (ctx/inference-table-name table)))
+      (let [alias (params/unquote-ident (or (some-> ^Table table .getAlias .getName) (.getName ^Table table)))
+            fields (set (get @builtin-fields table-name))
+            column (fn [x]
+                     (when (instance? Column x)
+                       (let [^Column c x
+                             owner (some-> (.getTable c) .getName params/unquote-ident)]
+                         (when (and (nil? (.getArrayConstructor c)) (or (nil? owner) (= owner alias)))
+                           (fields (keyword table-name (params/unquote-ident (.getColumnName c))))))))
+            predicates
+            (for [x (derived/conjuncts (.getWhere stmt))]
+              (when (instance? EqualsTo x)
+                (when-let [attr (column (.getLeftExpression ^EqualsTo x))]
+                  (let [rhs (.getRightExpression ^EqualsTo x)]
+                    (cond
+                      (= attr (:key spec))
+                      (when (and (instance? StringValue rhs) (nil? (.getPrefix ^StringValue rhs)))
+                        (let [n (.getNotExcapedValue ^StringValue rhs)]
+                          (when (<= (alength (.getBytes n java.nio.charset.StandardCharsets/UTF_8))
+                                    params/max-identifier-bytes)
+                            n)))
+                      (= attr (:namespace spec)) (= "current_schema" (str/lower-case (str rhs)))
+                      (= attr (:namespace-oid spec)) (and (instance? CastExpression rhs)
+                                                          (simple-expression? {} rhs))
+                      (= attr (:arity spec)) (or (instance? LongValue rhs) (instance? JdbcParameter rhs)))))))]
+        (when (and (every? #(column (.getExpression ^SelectItem %)) (.getSelectItems stmt))
+                   (every? identity predicates))
+          (when-let [name (some #(when (string? %) %) predicates)]
+            {(:plan-key spec) name}))))))
 
 (defn- builtin-input? [db names]
   (and (instance? DB db)
@@ -237,8 +246,8 @@
           plan (when (builtin-input? db names)
                  (cond
                    (= names #{"pg_class" "pg_attribute"}) (attribute-plan stmt)
-                   (= names #{columns-table}) (columns-plan stmt)
                    (= names #{"pg_class"}) (relation-read/plan stmt)
+                   (= 1 (count names)) (named-input-plan stmt (first names))
                    (= names #{"pg_constraint" "pg_class" "pg_description"})
                    (constraint-read/plan stmt db names)))]
       (if plan
@@ -351,6 +360,8 @@
     (query-db db children)
     (when (builtin-input? db names)
       (cond
+        (:routine-name plan)
+        (d/db-with @scoped-declarations (catalog/routine-rows (regoid/routines db (:routine-name plan))))
         (:attribute-relation plan) (attribute-db db (:attribute-relation plan))
         (:constraint-name plan) (constraint-read/query-db db plan)
         (:column-relation plan)

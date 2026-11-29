@@ -514,3 +514,26 @@
                                (inc (:pg/typmod (d/entity @conn attr)))]])
             (is (not= token (.planCacheToken h)))
             (is (= [["1.24"]] (run insert)))))))))
+
+(deftest index-discovery-reuses-its-overlay-and-refreshes-at-execute
+  (with-db
+    (fn [conn]
+      (with-open [^PgWireServer$QueryHandler h (pg/make-query-handler conn)]
+        (let [query "SELECT 1 FROM pg_indexes WHERE indexname='probe_idx' AND schemaname=current_schema"
+              enrich sql/enrich-db-with-catalogs
+              calls (atom 0)
+              execute (fn [sql]
+                        (let [^PgWireServer$QueryResult r (.execute h sql)]
+                          (is (nil? (.error r)) sql)
+                          (mapv vec (.rows r))))]
+          (execute "CREATE TABLE probe (id int)")
+          (with-redefs [sql/enrich-db-with-catalogs (fn [db schema catalogs]
+                                                      (swap! calls inc)
+                                                      (enrich db schema catalogs))]
+            (is (= [] (execute query)))
+            (is (= 1 @calls)))
+          (let [p (.parse h query (int-array 0))]
+            (execute "CREATE INDEX probe_idx ON probe(id)")
+            (let [^PgWireServer$QueryResult r (.executePrepared h p (object-array [nil]))]
+              (is (nil? (.error r)))
+              (is (= [["1"]] (mapv vec (.rows r)))))))))))
