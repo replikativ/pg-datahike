@@ -31,8 +31,8 @@
        (not (.isOracleSiblings select))
        (not (.isNoWait select))
        (nil? (.getForClause select))
-       (empty? (.getOrderByElements select))
-       (or outer-with-limit? (nil? (.getLimit select)))
+       (or (= :ordered-consumer outer-with-limit?) (empty? (.getOrderByElements select)))
+       (or (true? outer-with-limit?) (nil? (.getLimit select)))
        (nil? (.getLimitBy select))
        (nil? (.getOffset select))
        (nil? (.getFetch select))
@@ -160,6 +160,10 @@
                          db name)))
       {:alias alias :columns (pgs/column-info schema canonical db)})))
 
+(defn physical-source? [table schema db cte-names]
+  (and (instance? DB db) (= :write (:schema-flexibility (dbi/-config db)))
+       (instance? Table table) (some? (source table schema db cte-names))))
+
 (defn unmodified-join? [^Join join]
   (and (not (or (.isLeft join) (.isRight join) (.isFull join)
                 (.isOuter join) (.isNatural join) (.isApply join)
@@ -178,7 +182,7 @@
         (when (and (every? some? sources)
                    (= (count sources) (count (set (map :alias sources))))) sources)))))
 
-(defn- local-column? [^Column column]
+(defn local-column? [^Column column]
   (let [table (.getTable column)]
     (and (nil? (.getArrayConstructor column))
          (= "." (.getTableDelimiter column))

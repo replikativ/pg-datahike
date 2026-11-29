@@ -720,6 +720,34 @@
   (is (= [["25" "Peach"] ["26" "Fig"]]
          (rows "SELECT key, fruit FROM insertconflicttest ORDER BY key"))))
 
+(deftest fresh-upsert-fires-before-insert-once
+  (doseq [sql ["CREATE TABLE trigger_once (id integer PRIMARY KEY, n integer NOT NULL)"
+               "CREATE FUNCTION bump_trigger_once() RETURNS trigger LANGUAGE plpgsql AS $$
+                  BEGIN NEW.n := NEW.n + 1; RETURN NEW; END $$"
+               "CREATE TRIGGER trigger_once_before BEFORE INSERT ON trigger_once
+                  FOR EACH ROW EXECUTE FUNCTION bump_trigger_once()"]]
+    (is (nil? (err sql)) sql))
+  (is (= [["1" "11"]]
+         (rows "INSERT INTO trigger_once VALUES (1,10) RETURNING id,n")))
+  (is (= [["2" "11"]]
+         (rows "INSERT INTO trigger_once VALUES (2,10)
+                  ON CONFLICT (id) DO UPDATE SET n = excluded.n RETURNING id,n")))
+  (is (= [["3" "11"]]
+         (rows "INSERT INTO trigger_once VALUES (3,10)
+                  ON CONFLICT (id) DO NOTHING RETURNING id,n")))
+  (is (= [["2" "21"]]
+         (rows "INSERT INTO trigger_once VALUES (2,20)
+                  ON CONFLICT (id) DO UPDATE SET n = excluded.n RETURNING id,n")))
+  (is (= "INSERT 0 0"
+         (tag "INSERT INTO trigger_once VALUES (2,30) ON CONFLICT (id) DO NOTHING")))
+  (is (= "BEGIN" (tag "BEGIN")))
+  (is (= [["4" "11"]]
+         (rows "INSERT INTO trigger_once VALUES (4,10)
+                  ON CONFLICT (id) DO UPDATE SET n = excluded.n RETURNING id,n")))
+  (is (= "ROLLBACK" (tag "ROLLBACK")))
+  (is (= [["1" "11"] ["2" "21"] ["3" "11"]]
+         (rows "SELECT id,n FROM trigger_once ORDER BY id"))))
+
 (deftest odoo-composite-upsert-returning
   (run "CREATE TABLE model_data (module text,name text,model text,res_id int)")
   (run "CREATE UNIQUE INDEX model_name_idx ON model_data (module,name)")
@@ -792,3 +820,17 @@
   (is (= [["2"]] (rows "SELECT nextval('pg_temp.sequence_shadow_id_seq')")))
   (run "SET search_path TO public, pg_temp")
   (is (= [["2"]] (rows "SELECT nextval('sequence_shadow_id_seq')"))))
+
+(deftest before-statement-trigger-precedes-upsert-row-trigger
+  (doseq [sql ["CREATE FUNCTION reject_statement() RETURNS trigger LANGUAGE plpgsql AS $$
+                  BEGIN RAISE EXCEPTION 'statement first'; END $$"
+               "CREATE FUNCTION reject_row() RETURNS trigger LANGUAGE plpgsql AS $$
+                  BEGIN RAISE EXCEPTION 'row first'; END $$"
+               "CREATE TRIGGER reject_s BEFORE INSERT ON t FOR EACH STATEMENT EXECUTE FUNCTION reject_statement()"
+               "CREATE TRIGGER reject_r BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION reject_row()"]]
+    (is (nil? (err sql)) sql))
+  (let [q "INSERT INTO t VALUES (1,'a',1) ON CONFLICT (id) DO NOTHING"]
+    (is (re-find #"statement first" (or (err q) "")))
+    (run "BEGIN")
+    (is (re-find #"statement first" (or (err q) "")))
+    (run "ROLLBACK")))

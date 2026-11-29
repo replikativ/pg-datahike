@@ -65,6 +65,7 @@
             [datahike.pg.sql.catalog :as pcat]
             [datahike.pg.sql.analysis :as analysis]
             [datahike.pg.sql.derived :as derived]
+            [datahike.pg.sql.working-relation :as work]
             [datahike.pg.sql.grouping-validation :as grouping-validation]
             [datahike.pg.sql.ddl :as ddl]
             [datahike.pg.sql.coerce :as coerce]
@@ -6319,7 +6320,7 @@
                                                 (params/pg-typmod-of-attr db attr))))))
                   positions)))
         output-columns
-        (when params/*analysis-only?*
+        (when (or params/*analysis-only?* (:output-columns? options))
           (into []
                 (mapcat
                  (fn [^SelectItem item]
@@ -8738,12 +8739,13 @@
 (defn assignment-projections
   "Group partial targets into one final value per base attribute. The caller
    chooses the base expression (old row for UPDATE, typed NULL for INSERT)."
-  [assignments base-expression schema db & [{:keys [table]}]]
+  [assignments base-expression schema db & [{:keys [table column-info]}]]
   (let [table (or table (some-> assignments first :attr namespace))
         assignments (mapv #(cond-> %
                              (nil? (:attr %)) (assoc :attr (keyword table (:column %))))
                           assignments)
-        order (zipmap (map :name (pgs/column-info schema table db)) (range))
+        order (zipmap (map :name (or column-info (pgs/column-info schema table db)))
+                      (range))
         groups (sort-by #(get order (:column (first %)) Long/MAX_VALUE)
                         (vals (group-by :attr assignments)))]
     (reduce (fn [{:keys [programs] :as result} group]
@@ -9435,7 +9437,7 @@
                                   unique-cols))]
         [(:attr c)]))))
 
-(declare canonical-relation)
+(declare canonical-relation-from-index canonical-relation)
 
 (defn- resolve-conflict-target
   "Turn an ON CONFLICT target into the vector of attributes to arbitrate
@@ -9452,7 +9454,7 @@
    :db.unique/identity upsert overwrote the row the statement was
    explicitly asking to leave alone. Raising loses the statement;
    silence lost the data."
-  [conflict-target table-name schema db]
+  [conflict-target table-name schema db ci-index]
   (when conflict-target
     (let [^net.sf.jsqlparser.statement.insert.InsertConflictTarget ct conflict-target
           idx-cols (.getIndexColumnNames ct)
@@ -9470,9 +9472,8 @@
                       (map (fn [column]
                              (let [logical-name (unquote-ident column)
                                    [_ [storage-name]]
-                                   (canonical-relation
-                                    schema (pgs/schema-hints db)
-                                    table-name [logical-name])]
+                                   (canonical-relation-from-index @ci-index
+                                                                  table-name [logical-name])]
                                (ctx/resolve-inherited-attr
                                 (keyword table-name storage-name) schema db)))
                            idx-cols)))
@@ -9522,7 +9523,7 @@
    can be lowered pairwise. A row-subquery has multiple targets but one value
    expression; reject that explicitly instead of applying only its first pair."
   [^net.sf.jsqlparser.statement.insert.InsertConflictAction conflict-action
-   table-name schema db]
+   table-name schema db ci-index]
   (let [identities (sequence/identity-columns db (get params/*temp-table-map* table-name table-name))
         assignments
         (mapv
@@ -9546,17 +9547,15 @@
                                 :sqlstate "42703"
                                 :hint "SET target columns cannot be qualified with the relation name."})))
                      (let [col-name (unquote-ident (.getColumnName col))
-                           storage-name (second (canonical-relation
-                                                 schema (pgs/schema-hints db)
-                                                 table-name [col-name]))
+                           storage-name (second (canonical-relation-from-index @ci-index
+                                                                               table-name [col-name]))
                            attr (ctx/resolve-inherited-attr
                                  (keyword table-name (first storage-name)) schema db)]
                        (doseq [^Column ref (params/ast-columns value-expr)
                                :let [qualifier (some-> ref .getTable .getName unquote-ident)
                                      ref-name (unquote-ident (.getColumnName ref))]
                                :when (and (= "excluded" (some-> qualifier str/lower-case))
-                                          (let [ci (pgs/ci-index schema (pgs/schema-hints db))]
-                                            (nil? (pgs/canonical-attr ci table-name ref-name))))]
+                                          (nil? (pgs/canonical-attr @ci-index table-name ref-name)))]
                          (throw (ex-info (str "column excluded." ref-name " does not exist")
                                          {:error :undefined-column
                                           :sqlstate "42703"
@@ -9585,6 +9584,21 @@
     (assignment-target/validate-duplicates! assignments "42601")
     assignments))
 
+(defn- canonical-relation-from-index [ci tname col-names]
+  (let [table (pgs/canonical-table ci tname)
+        table (if (pgs/ambiguous? table) tname table)]
+    [table (mapv (fn [column]
+                   (let [attr (pgs/canonical-attr ci table column)]
+                     (cond
+                       (and attr (not (pgs/ambiguous? attr))) (name attr)
+                       (pgs/registered-relation? ci table)
+                       (throw (ex-info (str "column \"" column "\" does not exist")
+                                       {:error :undefined-column
+                                        :sqlstate "42703"
+                                        :column column}))
+                       :else column)))
+                 col-names)]))
+
 (defn- canonical-relation
   "Resolve a folded table name back to the name it is STORED under, and
    each column name likewise.
@@ -9603,20 +9617,7 @@
   ([schema tname col-names]
    (canonical-relation schema nil tname col-names))
   ([schema hints tname col-names]
-   (let [ci (pgs/ci-index schema hints)
-         t (let [c (pgs/canonical-table ci tname)]
-             (if (pgs/ambiguous? c) tname c))]
-     [t (mapv (fn [c]
-                (let [a (pgs/canonical-attr ci t c)]
-                  (cond
-                    (and a (not (pgs/ambiguous? a))) (name a)
-                    (pgs/registered-relation? ci t)
-                    (throw (ex-info (str "column \"" c "\" does not exist")
-                                    {:error :undefined-column
-                                     :sqlstate "42703"
-                                     :column c}))
-                    :else c)))
-              col-names)])))
+   (canonical-relation-from-index (pgs/ci-index schema hints) tname col-names)))
 
 (defn- conflict-set-params
   "Build the explicit db.fn argument used to carry parameters occurring in
@@ -9640,19 +9641,19 @@
    conflict-target table-name ns schema db target-alias]
   (let [do-nothing? (= (.getConflictActionType conflict-action)
                        net.sf.jsqlparser.statement.insert.ConflictActionType/DO_NOTHING)
+        ci-index (delay (pgs/ci-index schema (pgs/schema-hints db)))
         conflict-cols (resolve-conflict-target
-                       conflict-target table-name schema db)
+                       conflict-target table-name schema db ci-index)
         update-where (.getWhereExpression conflict-action)
         update-assignments (when-not do-nothing?
                              (conflict-update-assignments
-                              conflict-action table-name schema db))
+                              conflict-action table-name schema db ci-index))
         _ (validate-partial-assignment-types! update-assignments table-name target-alias
                                               schema db {:excluded? true})
         plan {:table-name table-name
               :ns ns
               :schema schema
               :target-alias target-alias
-              :parse-fn params/*parse-sql*
               :do-nothing? do-nothing?
               :conflict-cols conflict-cols
               :update-where update-where
@@ -9734,9 +9735,10 @@
   "Prepare the WHERE and SET projections once per execution of the conflict
    reducer. SET expressions are first prepared after a row passes WHERE."
   [txdb {:keys [table-name ns schema target-alias update-where update-assignments]}]
-  (let [logical-columns (into [] (comp (remove #(= :db/id (:attr %)))
+  (let [columns (pgs/column-info schema table-name txdb)
+        logical-columns (into [] (comp (remove #(= :db/id (:attr %)))
                                        (map #(update % :attr ctx/resolve-inherited-attr schema txdb)))
-                              (pgs/column-info schema table-name txdb))
+                              columns)
         value-for (fn [row {:keys [name attr]}]
                     (if (contains? row attr)
                       (get row attr)
@@ -9752,7 +9754,7 @@
                                (assignment-projections
                                 update-assignments
                                 #(Column. (Table. visible-table) ^String (:column %))
-                                schema txdb {:table table-name})]
+                                schema txdb {:table table-name :column-info columns})]
                            {:assignments assignments :programs programs
                             :project (projector (mapv :value-expr assignments))}))]
     (fn [attrs old-map set-params]
@@ -9819,18 +9821,23 @@
       (row-constraints/validate-pre-arbiter!
        txdb table-name attrs constraint-plan eval-check nil))))
 
-(defn- conflict-context [db statement-db {:keys [table-name conflict-cols] :as plan}]
-  (let [specs (conflict-unique-specs db table-name)]
-    {:db db
-     :lookup (unique-constraints/conflict-lookup db table-name)
-     :unique-specs specs
-     :arbiter-specs (if conflict-cols
-                      [(or (some #(when (= conflict-cols (:cols %)) %) specs)
-                           {:cols conflict-cols})]
-                      specs)
-     :constraint-plan (row-constraints/constraint-plan db table-name)
-     :statement-db statement-db
-     :update-evaluator (delay (conflict-update-evaluator statement-db plan))}))
+(defn- conflict-context
+  ([db statement-db plan]
+   (conflict-context db statement-db plan nil))
+  ([db statement-db {:keys [table-name conflict-cols] :as plan} constraint-plan]
+   (let [specs (conflict-unique-specs db table-name)]
+     {:db db
+      :lookup (unique-constraints/conflict-lookup db table-name)
+      :unique-specs specs
+      :arbiter-specs (if conflict-cols
+                       [(or (some #(when (= conflict-cols (:cols %)) %) specs)
+                            {:cols conflict-cols})]
+                       specs)
+      :constraint-plan (if (= table-name (:table constraint-plan))
+                         constraint-plan
+                         (row-constraints/constraint-plan db table-name))
+      :statement-db statement-db
+      :update-evaluator (delay (conflict-update-evaluator statement-db plan))})))
 
 (defn- entries-for [attrs specs]
   (into [] (keep (fn [{:keys [cols name]}]
@@ -9848,7 +9855,7 @@
   [{txdb :db :keys [unique-specs constraint-plan lookup update-evaluator]}
    {:keys [table-name do-nothing?] :as plan}
    {:keys [key->ref affected-existing effective-rows] :as result}
-   attrs set-params existing]
+   attrs set-params existing checked-keys]
   (cond
     existing
     (cond
@@ -9868,6 +9875,7 @@
                    txdb table-name row-after constraint-plan
                    (assoc effective-rows existing row-after) false)
                 _ (doseq [entry post-entries
+                          :when (not (contains? checked-keys (:key entry)))
                           :let [other (matching-current lookup
                                                         key->ref effective-rows entry)]
                           :when (and other (not= existing other))]
@@ -9890,6 +9898,7 @@
     :else
     (let [all-entries (entries-for attrs unique-specs)
           _ (doseq [entry all-entries
+                    :when (not (contains? checked-keys (:key entry)))
                     :let [other (matching-current lookup
                                                   key->ref effective-rows entry)]
                     :when other]
@@ -9913,21 +9922,31 @@
    :key->ref {} :affected-existing #{} :effective-rows {}})
 
 (defn- conflict-step
-  [context plan state raw-attrs set-params lock-target]
+  [context plan state raw-attrs set-params lock-target materialized?]
   (let [{:keys [db constraint-plan]} context
-        attrs (:attrs (materialize-conflict-defaults db raw-attrs constraint-plan (:schema db)))]
+        ;; The handler has already filled defaults and coerced every column.
+        ;; A trigger can omit a key, so retain preparation for rewritten rows.
+        attrs (if materialized?
+                raw-attrs
+                (:attrs (materialize-conflict-defaults db raw-attrs constraint-plan (:schema db))))]
     (validate-conflict-row-constraints!
      db (:table-name plan) attrs constraint-plan (:effective-rows state) false)
     ;; Retry only the index probe. Source expressions, defaults and BEFORE
     ;; triggers have already run. WHERE and SET run after ownership is settled.
     (loop [{:keys [db arbiter-specs lookup] :as context} context]
-      (let [existing (some #(matching-current lookup (:key->ref state) (:effective-rows state) %)
-                           (entries-for attrs arbiter-specs))
+      (let [entries (entries-for attrs arbiter-specs)
+            [existing matched-key] (some (fn [entry]
+                                           (when-let [eid (matching-current lookup (:key->ref state)
+                                                                            (:effective-rows state) entry)]
+                                             [eid (:key entry)]))
+                                         entries)
             newer (when (and lock-target (integer? existing) (not (:do-nothing? plan)))
                     (lock-target db existing))]
         (if newer
           (recur (conflict-context newer (:statement-db context) plan))
-          (assoc (apply-conflict-candidate context plan state attrs set-params existing)
+          (assoc (apply-conflict-candidate context plan state attrs set-params existing
+                                           ;; A lock retry starts over on the newer database.
+                                           (if existing #{matched-key} (into #{} (map :key) entries)))
                  ::conflict-context context))))))
 
 (defn- on-conflict-result
@@ -9937,16 +9956,18 @@
         set-params (:set-params plan)
         runtime-plan (or (:runtime-plan plan) plan)
         candidate-plan (assoc runtime-plan :preserve-nulls? true)
-        candidate-step (fn [db state candidate runtime-set-params lock-target]
-                         (conflict-step (or (::conflict-context state)
-                                            (conflict-context db db candidate-plan))
-                                        candidate-plan (or state empty-conflict-result)
-                                        candidate runtime-set-params lock-target))
+        candidate-step (fn [db state candidate runtime-set-params lock-target constraint-plan materialized?]
+                         (let [context (or (::conflict-context state)
+                                           (conflict-context db db candidate-plan constraint-plan))]
+                           (conflict-step context candidate-plan (or state empty-conflict-result)
+                                          candidate runtime-set-params lock-target
+                                          (and materialized?
+                                               (identical? constraint-plan (:constraint-plan context))))))
         tx-fn (fn [txdb row-attrs set-params]
                 (reset! row-refs [])
                 (reset! affected 0)
                 (let [context (conflict-context txdb txdb runtime-plan)
-                      result (reduce #(conflict-step context runtime-plan %1 %2 set-params nil)
+                      result (reduce #(conflict-step context runtime-plan %1 %2 set-params nil false)
                                      empty-conflict-result row-attrs)]
                   (doseq [row (:mutated-rows result)]
                     (validate-conflict-row-constraints!
@@ -11914,6 +11935,47 @@
               (d/q query exec-db))]
     (mapv (fn [r] (let [v (if (sequential? r) (vec r) [r])] (vec (take vis v))))
           (checked-rows raw))))
+
+(defn bound-working-plan [^PlainSelect outer wi cte db schema]
+  (let [select (.getSelect ^net.sf.jsqlparser.statement.select.WithItem wi)
+        select (if (instance? ParenthesedSelect select) (.getSelect ^ParenthesedSelect select) select)
+        ^SetOperationList union (when (instance? SetOperationList select) select)
+        [anchor step] (when union (.getSelects union))]
+    (when (and union (= 2 (count (.getSelects union)))
+               (instance? PlainSelect anchor) (instance? PlainSelect step)
+               (derived/select-boundary? union)
+               (= 1 (count (.getOperations union)))
+               (instance? net.sf.jsqlparser.statement.select.UnionOp (first (.getOperations union)))
+               (not (.isAll ^net.sf.jsqlparser.statement.select.UnionOp (first (.getOperations union))))
+               (work/shape? outer cte anchor step)
+               (every? #(derived/physical-source? (.getFromItem ^PlainSelect %) schema db #{cte}) [anchor step])
+               (empty? (params/ast-param-indices wi))
+               (not-any? #(and (keyword? %) (= cte (namespace %))) (keys schema)))
+      (let [a (translate-select anchor schema db {:output-columns? true})
+            columns (visible-output-columns a (recursive-analysis-column-names wi))
+            names (mapv :name columns)
+            consumer-cols (mapv #(unquote-ident (.getColumnName ^Column (.getExpression ^SelectItem %)))
+                                (.getSelectItems outer))]
+        (when (and (= names consumer-cols) (= (count names) (count (distinct names))))
+          (let [rel (materialize-output-schema! db cte cte columns)
+                r (binding [*cte-relations* #{(str/lower-case cte)}
+                            ctx/*relation-namespaces* (assoc ctx/*relation-namespaces* cte cte)]
+                    (translate-select step (:schema rel) (:db rel) {:output-columns? true}))
+                step-cols (visible-output-columns r names)
+                consumer (binding [*cte-relations* #{(str/lower-case cte)}
+                                   ctx/*relation-namespaces* (assoc ctx/*relation-namespaces* cte cte)]
+                           (translate-select outer (:schema rel) (:db rel)))]
+            (when (and (work/identity-consumer? cte columns consumer)
+                       (= (mapv :oid columns) (mapv :oid step-cols))
+                       (not-any? #(or (:enriched-db %) (seq (:compound-exprs %))
+                                      (:runtime-subqueries? %) (:execution-materialization? %)) [a r]))
+              (validate-recursive-analysis-columns! cte columns step-cols)
+              (when-let [spec (work/bind-step cte columns r schema)]
+                (assoc rel :deferred (assoc spec :kind :bound-working
+                                            :anchor (select-keys a [:query :in-args :hidden-count])))))))))))
+
+(defn bound-working-rows [db spec]
+  (work/rows db spec visible-query-rows))
 
 (defn- demand-scalar? [e]
   (or (instance? Column e) (instance? LongValue e) (instance? JdbcParameter e)))

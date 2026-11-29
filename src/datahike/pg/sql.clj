@@ -421,7 +421,8 @@
 (defn- translation-cache-key [sql schema db]
   ;; Keep exact values, not their hashes: native catalog transactions do not
   ;; necessarily change Datahike's schema object or the server's DDL token.
-  (into [::translation sql schema (catalog-basis/capture db)] (translation-context)))
+  ;; Access paths over a current DB may be invalid on filtered or temporal views.
+  (into [::translation sql schema (class db) (catalog-basis/capture db)] (translation-context)))
 
 (defn enrich-db-with-catalogs
   "Materialise the given catalog tables' schema + data on top of `db`,
@@ -979,7 +980,10 @@
                                                 (catch Throwable _ nil))))
                      m (if params/*analysis-only?*
                          (stmt/materialize-recursive-analysis! wi cte-name curr-db curr-schema)
-                         (if paramy? (or (iter!) (rule!)) (or (rule!) (iter!))))]
+                         (or (when (and catalog-read/*execution-inputs?* (not params/*nested-parse?*)
+                                        (not paramy?) (instance? PlainSelect stmt) (= 1 (count withs)))
+                               (stmt/bound-working-plan stmt wi cte-name curr-db curr-schema))
+                             (if paramy? (or (iter!) (rule!)) (or (rule!) (iter!)))))]
                  (if m
                  ;; A parameterised recursive CTE enriches only the schema
                  ;; now and carries a `:deferred` spec for Execute-time data.
@@ -2238,7 +2242,10 @@
                                 (:execution-materialization? right-result))
                             (assoc :execution-materialization? true)))
               ;; Regular SELECT (possibly with LEFT JOIN from RIGHT rewrite)
-                        (assoc result :type :select)))
+                        (cond-> (assoc result :type :select)
+                          (= :bound-working (:kind (first deferred-rec-ctes)))
+                          (-> (assoc :bound-working (first deferred-rec-ctes))
+                              (dissoc :deferred-recursive-ctes :execution-materialization? :enriched-db)))))
 
                     ;; PostgreSQL's `TABLE relation` is exactly the
                     ;; shorthand `SELECT * FROM relation`. JSqlParser gives

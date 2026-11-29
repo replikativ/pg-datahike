@@ -4,6 +4,14 @@ All notable changes to pg-datahike.
 
 ## [Unreleased]
 
+### Recursive reads and upserts
+
+Ordered recursive UNION queries such as Odoo view inheritance can follow
+child rows from the current working set. Each statement reads its own
+snapshot. Composite upserts reuse the candidate’s column and constraint
+metadata. BEFORE INSERT statement triggers run before candidate processing,
+and each proposed upsert row runs its BEFORE INSERT row triggers once.
+
 ### Temporary tables and permanent namesakes
 
 Queries, row writes and DROP TABLE resolve temporary and permanent namesakes

@@ -20,7 +20,9 @@
    so the deftests don't have to set the env var."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [datahike.api :as d]
-            [datahike.pg.server :as pg])
+            [datahike.pg.server :as pg]
+            [datahike.pg.sql :as sql]
+            [datahike.pg.sql.stmt :as stmt])
   (:import [datahike.pg PgWireServer$QueryResult]
            [java.sql Connection DriverManager PreparedStatement SQLException]
            [org.postgresql PGStatement]))
@@ -780,3 +782,58 @@
       (is (= [["10" "5"]]
              (rows c (str "WITH x AS (SELECT 10 AS id), y AS (SELECT 5 AS id) "
                           "SELECT (SELECT id FROM x), (SELECT id FROM y)")))))))
+
+(deftest recursive-distinct-cycle-reads-the-executing-snapshot
+  (with-open [c (named-jdbc)
+              other (jdbc)
+              st (named-statement
+                  c (str "WITH RECURSIVE t AS (SELECT id,parent FROM node WHERE id IN (1,2) "
+                         "UNION SELECT n.id,n.parent FROM node n JOIN t p ON n.parent=p.id) "
+                         "SELECT id,parent FROM t ORDER BY id DESC"))]
+    (let [initial [["5" "2"] ["4" "2"] ["3" "1"] ["2" "1"] ["1" "0"]]]
+      (is (= initial (prepared-rows st)))
+      (.setAutoCommit c false)
+      (update-count c "UPDATE node SET parent=2 WHERE id=1")
+      (is (= (assoc initial 4 ["1" "2"]) (prepared-rows st)))
+      (.rollback c)
+      (is (= initial (prepared-rows st)))
+      (.commit c)
+      (update-count other "UPDATE node SET parent=NULL WHERE id=3")
+      (is (= (vec (remove #(= "3" (first %)) initial)) (prepared-rows st))))))
+
+(deftest recursive-working-rows-filter-and-order-the-typed-projection
+  (with-open [c (jdbc)]
+    (update-count c "CREATE TABLE view_tree (id int PRIMARY KEY, parent int, model varchar, label jsonb, active boolean)")
+    (update-count c (str "INSERT INTO view_tree VALUES "
+                         "(1,NULL,NULL,'{\"en\":\"Root\"}',true),"
+                         "(2,1,'','{\"en\":\"Child\"}',true),"
+                         "(3,1,'other','{}',true),"
+                         "(4,2,NULL,'{}',true),"
+                         "(5,2,NULL,'{}',false)"))
+    (let [q (str "WITH RECURSIVE t AS ("
+                 "SELECT id,parent,model,label->>'en' AS label FROM view_tree WHERE id IN (1) "
+                 "UNION SELECT n.id,n.parent,n.model,n.label->>'en' FROM view_tree n "
+                 "JOIN t p ON n.parent=p.id "
+                 "WHERE coalesce(n.model,'')=coalesce(p.model,'') AND n.active IS TRUE) "
+                 "SELECT id,parent,model,label FROM t ORDER BY id DESC")
+          calls (atom 0)
+          execute stmt/bound-working-rows]
+      (let [db (d/db *conn*)
+            filtered (d/filter db (fn [_ _] true))]
+        (binding [sql/*parse-cache* (java.util.HashMap.)]
+          (is (some? (:bound-working (sql/parse-sql q (:schema db) db true))))
+          (is (nil? (:bound-working (sql/parse-sql q (:schema db) filtered true))))
+          (is (nil? (:bound-working (sql/parse-sql q (:schema db) db false))))))
+      (with-redefs [stmt/bound-working-rows (fn [db spec]
+                                              (swap! calls inc)
+                                              (execute db spec))]
+        (is (= [["4" "2" nil nil] ["2" "1" "" "Child"] ["1" nil nil "Root"]]
+               (rows c q)))
+        (is (pos? @calls))))))
+
+(deftest recursive-consumer-preserves-positional-column-aliases
+  (with-open [c (jdbc)]
+    (is (= [["2" "5"] ["2" "4"] ["1" "3"] ["1" "2"] ["0" "1"]]
+           (rows c (str "WITH RECURSIVE t AS (SELECT id,parent FROM node WHERE id IN (1,2) "
+                        "UNION SELECT n.id,n.parent FROM node n JOIN t p ON n.parent=p.id) "
+                        "SELECT id,parent FROM t AS a(parent,id) ORDER BY id DESC,parent DESC"))))))
