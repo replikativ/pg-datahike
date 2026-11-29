@@ -4,6 +4,13 @@ All notable changes to pg-datahike.
 
 ## [Unreleased]
 
+### Repeated ORM statements
+
+Literal VALUES upserts can share a target and conflict plan across different
+values and batch sizes. Each execution gets its own result counters and
+sequence reservations. Recursive UNION queries over a supported integer
+anchor list can likewise reuse their plan when the IDs change.
+
 ### Recursive reads and upserts
 
 Ordered recursive UNION queries such as Odoo view inheritance can follow

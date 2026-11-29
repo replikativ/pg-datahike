@@ -56,6 +56,16 @@
 
 (defn- digit? [^Character c] (Character/isDigit c))
 
+(defn parser-whitespace-only?
+  "True when a source span can be discarded without skipping syntax that
+   JSqlParser would reject. The classifier accepts a broader whitespace set."
+  [^String sql ^long start ^long end]
+  (loop [i start]
+    (or (>= i end)
+        (case (.charAt sql i)
+          (\space \tab \newline \return) (recur (unchecked-inc i))
+          false))))
+
 (defn- skip-line-comment ^long [^String sql ^long pos ^long len]
   ;; pos at the first `-` of `--`. Return position past the terminating
   ;; newline (or at end-of-input).
