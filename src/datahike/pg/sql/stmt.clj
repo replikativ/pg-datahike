@@ -1142,6 +1142,40 @@
 
               :else nil))]
     (if predicate (walk predicate) [])))
+(defn- integer-range-candidate
+  "Find two mandatory comparisons on the same stored unique integer.
+   Inspect the lowered clauses so computed columns and nested OR/NOT bodies
+   cannot be mistaken for bounds on the underlying attribute."
+  [schema {:keys [where]}]
+  (let [comparisons (for [clause where
+                          :when (and (vector? clause) (= 1 (count clause))
+                                     (seq? (first clause)) (= 3 (count (first clause))))]
+                      (first clause))]
+    (some (fn [[read-value key-var]]
+            (when (and (seq? read-value) (= 'get-else (first read-value))
+                       (= '$ (second read-value)) (= 5 (count read-value))
+                       (= :__null__ (last read-value)))
+              (let [[_ _ eid attr] read-value
+                    entry (get schema attr)]
+                (when (and (:db/unique entry) (= :db.type/long (:db/valueType entry)))
+                  (let [bounds
+                        (reduce (fn [bounds [op left right]]
+                                  (let [side (case op
+                                               (datahike.pg.query-fns/sql-ge?
+                                                datahike.pg.query-fns/sql-gt?) :lower
+                                               (datahike.pg.query-fns/sql-le?
+                                                datahike.pg.query-fns/sql-lt?) :upper
+                                               nil)]
+                                    (cond
+                                      (nil? side) bounds
+                                      (= left key-var) (assoc bounds side right)
+                                      (= right key-var) (assoc bounds (if (= side :lower) :upper :lower) left)
+                                      :else bounds)))
+                                {} comparisons)]
+                    (when (and (:lower bounds) (:upper bounds))
+                      (assoc bounds :entity-var eid :attribute attr)))))))
+          (filter vector? where))))
+
 (declare apply-sql-cast)
 (declare eval-corr-scalar)
 
@@ -8027,6 +8061,9 @@
                     ;; order-by
                     (seq order-by-flat)
                     (assoc :order-by order-by-flat))
+        primary-range (when (and (instance? AndExpression where-expr)
+                                 (instance? Table from-item) (empty? joins) (not for-update))
+                        (integer-range-candidate schema query-map))
         _freeze-view-stars
         (when *freeze-view-stars?*
           (freeze-select-stars! select select-items star-relations
@@ -8149,6 +8186,7 @@
              :param-placeholders @(:param-placeholders ctx)}
       secondary-candidate
       (assoc :secondary-candidate secondary-candidate)
+      primary-range (assoc :primary-range primary-range)
       scalar-order-candidate
       (assoc :secondary-order-candidate scalar-order-candidate)
       (seq text-search-candidates)

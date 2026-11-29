@@ -6435,6 +6435,7 @@
       (update :insert-source substitute-insert-source-params fetch)
       (contains? parsed :secondary-candidate)
       (update :secondary-candidate params/substitute-params fetch)
+      (contains? parsed :primary-range) (update :primary-range params/substitute-params fetch)
       (contains? parsed :secondary-order-candidate)
       (update :secondary-order-candidate params/substitute-params fetch)
       ;; A compound aggregate over a constant — `sum(x) / 2` — carries the
@@ -9054,6 +9055,29 @@
    [query in-args]
    candidates))
 
+(defn- restrict-to-integer-range
+  [db query args {:keys [attribute lower upper entity-var]}]
+  ;; Unique integer keys bound the number of index hits by the span. Avoid
+  ;; materializing a second relation for wide ranges. The closed interval
+  ;; includes both endpoints; the original predicates enforce exclusivity.
+  (let [^java.util.List inputs (or (:in query) [])
+        bound (fn [x]
+                (if (symbol? x)
+                  (let [i (.indexOf inputs x)]
+                    (when (pos? i) (nth args (dec i) nil)))
+                  x))
+        lower (bound lower)
+        upper (bound upper)]
+    (if (and attribute (int? lower) (int? upper) (<= 0 (-' upper lower) 128)
+             (not-any? #{entity-var} (flatten inputs))
+             (some #{[entity-var (keyword (namespace attribute) "db-row-exists") true]}
+                   (:where query))
+             (:db/unique (get (dbi/-schema db) attribute)))
+      (let [rows (d/index-range db {:attrid attribute :start lower :end upper})]
+        [(update query :in #(conj (vec (or % '[$])) [entity-var '...]))
+         (conj (vec args) (mapv :e rows))])
+      [query args])))
+
 (defn- matching-stratum-secondary [db attribute]
   (when (not-null-attribute? db attribute)
     (some (fn [[ident entry]]
@@ -9314,6 +9338,10 @@
             [exact-query exact-in-args]
             (restrict-to-text-candidates
              query-db query in-args (:secondary-text-candidates parsed))
+            [exact-query exact-in-args]
+            (if-let [spec (:primary-range parsed)]
+              (restrict-to-integer-range query-db exact-query exact-in-args spec)
+              [exact-query exact-in-args])
             [scalar-query scalar-in-args scalar-access]
             (restrict-to-scalar-order-candidates
              query-db exact-query exact-in-args
