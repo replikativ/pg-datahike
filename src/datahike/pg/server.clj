@@ -6302,10 +6302,20 @@
    42P02."
   false)
 
+(defn- same-committed-basis? [base prior]
+  ;; d/db can return a fresh DB object for the same commit. Both bases
+  ;; come from this transaction's connection, before temporal selection.
+  (or (identical? base prior)
+      (and (instance? datahike.db.DB prior)
+           (instance? datahike.db.DB base)
+           (= (:max-tx base) (:max-tx prior))
+           (when-some [id (d/commit-id base)]
+             (= id (d/commit-id prior))))))
+
 (defn- refresh-read-view! [base tx-state {:keys [tx-buffer speculative-db read-view-cache]}]
   (if (and (seq tx-buffer) (read-view/covered? tx-buffer))
     (let [[prior-db prior-buffer prior-view] read-view-cache]
-      (if (and (identical? base prior-db) (identical? tx-buffer prior-buffer))
+      (if (and (identical? tx-buffer prior-buffer) (same-committed-basis? base prior-db))
         prior-view
         (let [view (read-view/materialize base tx-buffer speculative-db)]
           (swap! tx-state assoc :read-view-cache [base tx-buffer view])

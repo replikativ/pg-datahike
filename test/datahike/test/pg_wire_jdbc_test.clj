@@ -807,6 +807,26 @@
             (.execute stmt "ROLLBACK")
             (.executeUpdate writer "DELETE FROM t WHERE id = 102")))))))
 
+(deftest read-committed-reuses-a-view-until-its-basis-changes
+  (with-open [a (open {}) b (open {})
+              reader (.createStatement a) writer (.createStatement b)]
+    (let [builds (atom 0)
+          materialize read-view/materialize
+          own "SELECT age FROM t WHERE id = 1"
+          peer "SELECT age FROM t WHERE id = 2"]
+      (.execute reader "BEGIN")
+      (.executeUpdate reader "UPDATE t SET age = 40 WHERE id = 1")
+      (with-redefs [read-view/materialize
+                    (fn [base buffer speculative]
+                      (swap! builds inc)
+                      (materialize base buffer speculative))]
+        (doseq [[expected-builds age] [[1 26] [2 27]]]
+          (.executeUpdate writer (str "UPDATE t SET age = " age " WHERE id = 2"))
+          (is (= age (scalar-int reader peer)))
+          (is (= 40 (scalar-int reader own)))
+          (is (= expected-builds @builds))))
+      (.execute reader "ROLLBACK"))))
+
 (deftest read-committed-composite-key-overlay
   (with-open [a (open {}) b (open {})
               reader (.createStatement a) writer (.createStatement b)]
