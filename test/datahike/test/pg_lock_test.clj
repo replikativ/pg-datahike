@@ -440,3 +440,41 @@
           (is (= "55P03" (probe-row 2))))
         (ex a "ROLLBACK")
         (is (= [["t"]] (:rows (ex a "SELECT pg_advisory_unlock(103)"))))))))
+
+(deftest repeatable-read-key-share-tests-key-versions
+  (with-open [reader (mk-session) writer (mk-session)]
+    (doseq [[write conflict?]
+            [["UPDATE t SET name='other' WHERE id=1" false]
+             ["UPDATE t SET id=id WHERE id=1" false]
+             ["UPDATE t SET id=10 WHERE id=1" true]
+             ["DELETE FROM t WHERE id=1" true]]]
+      (testing write
+        (is (= "BEGIN" (:tag (ex reader "BEGIN ISOLATION LEVEL REPEATABLE READ"))))
+        (let [before (:rows (ex reader "SELECT id,name FROM t WHERE id=1"))]
+          (is (= 1 (count before)))
+          (is (nil? (:err (ex writer write))))
+          (let [locked (ex reader "SELECT id,name FROM t WHERE id=1 FOR KEY SHARE NOWAIT")]
+            (if conflict?
+              (is (= "40001" (:sqlstate locked)))
+              (is (= before (:rows locked))))))
+        (is (= "ROLLBACK" (:tag (ex reader "ROLLBACK"))))
+        (when conflict?
+          (ex writer "DELETE FROM t WHERE id=10")
+          (is (nil? (:err (ex writer "INSERT INTO t VALUES (1,'restored')")))))))))
+
+(deftest key-share-rejects-a-restored-unique-key
+  (with-open [reader (mk-session) writer (mk-session)]
+    (is (nil? (:err (ex writer "CREATE TABLE key_changes(id integer PRIMARY KEY, u integer UNIQUE)"))))
+    (is (nil? (:err (ex writer "INSERT INTO key_changes VALUES(1,NULL)"))))
+    (doseq [initial ["NULL" "5"]
+            single-commit? [true false]]
+      (testing (str "unique key " initial ", one writer transaction " single-commit?)
+        (is (nil? (:err (ex writer (str "UPDATE key_changes SET u=" initial)))))
+        (ex reader "BEGIN ISOLATION LEVEL REPEATABLE READ")
+        (is (= [["1"]] (:rows (ex reader "SELECT id FROM key_changes"))))
+        (when single-commit? (ex writer "BEGIN"))
+        (is (nil? (:err (ex writer "UPDATE key_changes SET u=10"))))
+        (is (nil? (:err (ex writer (str "UPDATE key_changes SET u=" initial)))))
+        (when single-commit? (is (= "COMMIT" (:tag (ex writer "COMMIT")))))
+        (is (= "40001" (:sqlstate (ex reader "SELECT id FROM key_changes FOR KEY SHARE NOWAIT"))))
+        (is (= "ROLLBACK" (:tag (ex reader "ROLLBACK"))))))))

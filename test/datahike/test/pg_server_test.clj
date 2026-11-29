@@ -192,6 +192,25 @@
         (is (every? #(<= % 100) all)
             (str "cursor saw age=999 which was inserted after DECLARE: " all))))))
 
+(deftest test-cursor-pages-keep-the-read-committed-declare-view
+  (with-open [peer (pg/make-query-handler *conn*)]
+    (is (nil? (err (.execute peer "CREATE TABLE cursor_view (id int PRIMARY KEY, v int)"))))
+    (is (nil? (err (.execute peer "INSERT INTO cursor_view VALUES (1,10),(2,20)"))))
+    (is (nil? (err (.execute *handler* "BEGIN"))))
+    (is (nil? (err (.execute peer "UPDATE cursor_view SET v=30 WHERE id=1"))))
+    (is (nil? (err (.execute *handler*
+                             "DECLARE stable CURSOR FOR SELECT v FROM cursor_view ORDER BY id"))))
+    (is (= [["30"]] (rows (.execute *handler* "FETCH 1 FROM stable"))))
+    (is (nil? (err (.execute *handler*
+                             (str "INSERT INTO cursor_view VALUES (3,35) "
+                                  "ON CONFLICT (id) DO UPDATE SET v=excluded.v")))))
+    (is (nil? (err (.execute *handler* "CREATE TABLE cursor_private (v int)"))))
+    (is (nil? (err (.execute peer "UPDATE cursor_view SET v=40 WHERE id=2"))))
+    ;; Fetching another page must neither refresh the live overlay nor see
+    ;; writes made after the cursor was declared, including our own upsert.
+    (is (= [["20"]] (rows (.execute *handler* "FETCH ALL FROM stable"))))
+    (is (nil? (err (.execute *handler* "ROLLBACK"))))))
+
 (deftest test-cursor-preserves-order-by-across-pages
   (testing "ORDER BY in the declared query is honored on every FETCH"
     (.execute *handler* "BEGIN")

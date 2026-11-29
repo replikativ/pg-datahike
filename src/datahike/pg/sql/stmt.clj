@@ -6762,6 +6762,10 @@
                        nil)))
         for-update (when for-mode
                      {:mode for-mode
+                      :single-relation? (and (instance? Table explicit-from)
+                                             (empty? join-infos)
+                                             (not-any? expr/contains-subquery?
+                                                       (expr/plain-select-scope-nodes select)))
                       :wait (cond (.isSkipLocked select) :skip
                                   (.isNoWait select)     :nowait
                                   :else                  :block)

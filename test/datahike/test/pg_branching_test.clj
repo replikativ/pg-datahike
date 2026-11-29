@@ -182,6 +182,15 @@
     (exec c "RESET datahike.commit_id")
     (is (= 2 (count (rows c "SELECT id FROM person"))))))
 
+(deftest command-refresh-preserves-selected-commit
+  (with-open [c (jdbc)]
+    (exec c (str "SET datahike.commit_id = '" *initial-commit-id* "'"))
+    (exec c "BEGIN")
+    (is (= [["1"]] (rows c "SELECT id FROM person")))
+    (d/transact *conn* [{:person/id 2 :person/name "Bob"}])
+    (is (= [["1"]] (rows c "SELECT id FROM person")))
+    (exec c "ROLLBACK")))
+
 (deftest prepared-materialization-uses-the-selected-commit-view
   (with-open [c (prepared-jdbc)
               statement
