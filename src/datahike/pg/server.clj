@@ -1447,33 +1447,39 @@
    that replay conditional on the connection still being at the snapshot it
    expanded from; a concurrent advance returns 40001 instead of applying EIDs
    or uniqueness decisions derived from a stale database."
-  [conn db-before spec-report]
-  (assert-database-writable! "write")
-  (let [expected-max-tx (:max-tx db-before)
-        ;; A history-enabled `dc/with` includes its speculative transaction's
-        ;; txInstant datom. The real transact creates its own metadata; replaying
-        ;; the speculative one would retract/replace that timestamp and add
-        ;; duplicate history churn on the tx entity.
-        expanded (into []
-                       (remove #(and (instance? datahike.datom.Datom %)
-                                     (= :db/txInstant
-                                        (.-a ^datahike.datom.Datom %))))
-                       (:tx-data spec-report))
-        guarded-expand
-        (fn [txdb expected datoms]
-          (if (= expected (:max-tx txdb))
-            datoms
-            (throw (ex-info "could not serialize speculative RETURNING write"
-                            {:error :serialization-failure
-                             :detail "database advanced while RETURNING was evaluated"}))))
-        report (d/transact
-                conn (guard-catalog-tx
-                      [[:db.fn/call guarded-expand expected-max-tx expanded]]))
-        db-after (:db-after report)
-        eas (tx-buffer-eas expanded db-before)]
-    (record-commit-writes! (db-ring-key db-after)
-                           (:max-tx (:db-before report)) (:max-tx db-after) eas)
-    report))
+  ([conn db-before spec-report]
+   (transact-speculative-report! conn db-before spec-report nil))
+  ([conn db-before spec-report submitted]
+   (assert-database-writable! "write")
+   (let [expected-max-tx (:max-tx db-before)
+         ;; A history-enabled `dc/with` includes its speculative transaction's
+         ;; txInstant datom. The real transact creates its own metadata; replaying
+         ;; the speculative one would retract/replace that timestamp and add
+         ;; duplicate history churn on the tx entity.
+         expanded (into []
+                        (remove #(and (instance? datahike.datom.Datom %)
+                                      (= :db/txInstant
+                                         (.-a ^datahike.datom.Datom %))))
+                        (:tx-data spec-report))
+         guarded-expand
+         (fn [txdb expected datoms]
+           (if (= expected (:max-tx txdb))
+             datoms
+             (throw (ex-info "could not serialize speculative RETURNING write"
+                             {:error :serialization-failure
+                              :detail "database advanced while RETURNING was evaluated"}))))
+         report (d/transact
+                 conn (guard-catalog-tx
+                       [[:db.fn/call guarded-expand expected-max-tx expanded]]))
+         db-after (:db-after report)
+         expanded-eas (tx-buffer-eas expanded db-before)
+         ;; A same-value UPDATE advances the SQL row version even when the
+         ;; speculative transact emits no datom for the assignment.
+         submitted-eas (when (seq submitted) (tx-buffer-eas submitted db-before))
+         eas (if (set? submitted-eas) (into expanded-eas submitted-eas) expanded-eas)]
+     (record-commit-writes! (db-ring-key db-after)
+                            (:max-tx (:db-before report)) (:max-tx db-after) eas)
+     report)))
 
 (defn- eas-overlap?
   "Row-level overlap incl. [e ::all] entity-retraction wildcards on
@@ -3599,8 +3605,11 @@
   (let [val (when (some? v) (#'stmt/coerce-insert-value v attr schema db))
         old-val (get entity-map attr)]
     (if (nil? val)
-      (when (and (some? old-val) (integer? eid))
-        [:db/retract eid attr old-val])
+      (when (integer? eid)
+        ;; Even SET col = NULL on an already-null column updates the SQL row
+        ;; version. Datahike's attribute retraction emits no datom in that
+        ;; case, while the submitted operation records the row in our ring.
+        (cond-> [:db/retract eid attr] (some? old-val) (conj old-val)))
       [:db/add eid attr val])))
 
 (declare select-rows resolve-param-refs temp-table-prefix)
@@ -4103,9 +4112,9 @@
                          (ring-write-eas-graced (db-ring-key current) (:max-tx db) (:max-tx current))))
                current
                db)
-          {:keys [tx-data after-rows after-groups updated-eids changed-columns]}
+          {:keys [after-rows after-groups updated-eids changed-columns] submitted :tx-data}
           (prepare-update-effects db schema parsed tx-data eids)
-          tx-data (tx-wrap tx-data)
+          tx-data (tx-wrap submitted)
           returning (:returning parsed)
           tx-report (when (seq tx-data)
                       (if returning
@@ -4118,7 +4127,7 @@
         (let [db-after (if tx-report (:db-after tx-report) db)
               result (build-returning-result returning db-after db updated-eids table (:alias parsed)
                                              (:schema db-after) :update built)]
-          (when (seq tx-data) (transact-speculative-report! conn db tx-report))
+          (when (seq tx-data) (transact-speculative-report! conn db tx-report submitted))
           (fire-physical-after-triggers! db :update after-groups changed-columns)
           (fire-statement-triggers! db table :update :after after-rows changed-columns)
           result)
@@ -6142,6 +6151,40 @@
    the normal Simple / Extended Query paths."
   nil)
 
+(defn- transaction-snapshot? [tx-state session-state]
+  (contains? #{"repeatable read" "serializable"} (effective-isolation tx-state session-state)))
+
+(defn- command-needs-snapshot? [sql phase]
+  ;; These are the supported statement families in analyze_requires_snapshot
+  ;; and PlannedStmtRequiresSnapshot. Parse/Bind of a utility statement and
+  ;; execution of that statement can have different snapshot requirements.
+  (when-let [head (first (drop-while #(= ";" (:text %)) (cls/tokenize sql)))]
+    (let [word (str/lower-case (:text head))]
+      (if (= :execute phase)
+        (not (contains? #{"begin" "start" "commit" "end" "rollback" "abort"
+                          "savepoint" "release" "lock" "set" "reset" "show"
+                          "fetch" "move" "listen" "notify" "unlisten" "checkpoint"}
+                        word))
+        (or (contains? #{"select" "table" "values" "with" "(" "insert" "update" "delete"
+                         "merge" "declare" "explain" "call"} word)
+            (and (= word "create")
+                 (contains? #{:create-table-as :create-matview} (:kind (cls/classify sql)))))))))
+
+(defn- acquire-first-snapshot! [conn tx-state session-state sql phase]
+  (when (and (:snapshot-pending? @tx-state)
+             (or (= :bind-parameters phase) (and sql (command-needs-snapshot? sql phase))))
+    (if (and (transaction-snapshot? tx-state session-state) (empty? (:tx-buffer @tx-state)))
+      (let [real-db (d/db conn)
+            snapshot (apply-temporal real-db session-state)
+            pin #(assoc % :speculative-db snapshot :begin-max-tx (:max-tx real-db))]
+        ;; A savepoint preceding the first query shares the transaction
+        ;; snapshot. ROLLBACK TO must not restore BEGIN's placeholder.
+        (swap! tx-state #(-> (pin %)
+                             (dissoc :snapshot-pending?)
+                             (assoc :transaction-snapshot snapshot)
+                             (update :savepoints (fn [points] (mapv pin points))))))
+      (swap! tx-state dissoc :snapshot-pending?))))
+
 (defn- statement-read-db
   "Select a live or active transaction snapshot for alias input/output.
    A completed transaction may retain bookkeeping but no longer owns reads."
@@ -7116,7 +7159,7 @@
       (tag-tx-status (empty-result "BEGIN") tx-state))
     (let [real-db (d/db conn)]
       (swap! tx-state assoc
-             :in-tx? true :aborted? false :tx-buffer []
+             :in-tx? true :aborted? false :tx-buffer [] :snapshot-pending? true
              :transaction-time datetime-in/*transaction-time*
              :tx-options {}
              :ddl-version 0
@@ -7150,7 +7193,7 @@
   [{:keys [conn tx-state session-state temp-tables]}]
   (let [real-db (d/db conn)]
     (swap! tx-state assoc
-           :in-tx? true :implicit? true :aborted? false :tx-buffer []
+           :in-tx? true :implicit? true :aborted? false :tx-buffer [] :isolation nil
            :transaction-time datetime-in/*transaction-time*
            :tx-options {}
            :ddl-version 0
@@ -7180,6 +7223,7 @@
                   :local-sequence-generations (:local-sequence-generations @tx-state)
                   :local-sequence-identities (:local-sequence-identities @tx-state)
                   :owned-locks (:owned-locks @tx-state)
+                  :advisory-holds (locks/transaction-holds (:session-id @tx-state))
                   :ddl-version (:ddl-version @tx-state)
                   :temp-tables @temp-tables
                   ;; The conflict watermark travels WITH the snapshot: a
@@ -7354,8 +7398,9 @@
   ;; The conflict check and the commit form one atomic step under a
   ;; global monitor: without it two committers can both read the same
   ;; current-max-tx, both pass, then serialize through d/transact and
-  ;; lose an update. Commits are already serialized by datahike's
-  ;; single writer, so the monitor adds no real concurrency cost.
+  ;; lose an update. This also serializes submission through the durable
+  ;; reply. Allowing queued SQL commits requires moving the validation to
+  ;; the ordered writer, where it can inspect the actual predecessor basis.
    (locking commit-check-lock
      (let [;; Unsafe enum-label facts exist only in the speculative DB.  Once
           ;; the surrounding transaction commits, every added label becomes
@@ -7417,7 +7462,7 @@
                       :tx-options {}
                       :ddl-version 0
                       :owned-locks #{})
-               (dissoc :speculative-db
+               (dissoc :speculative-db :snapshot-pending? :transaction-snapshot
                        :transaction-time
                        :temp-tables-before
                        :local-sequence-reservations
@@ -7556,6 +7601,18 @@
   (end-tx! session-id tx-state cursors)
   (tag-tx-status (empty-result "ROLLBACK") tx-state))
 
+(defn- release-locks-to! [tx-state savepoint]
+  (let [{:keys [session-id owned-locks]} @tx-state
+        retained (or (:owned-locks savepoint) #{})
+        released (clojure.set/difference owned-locks retained)]
+    (when (seq released)
+      (swap! lock-registry
+             (fn [registry]
+               (reduce (fn [r k] (if (= session-id (get r k)) (dissoc r k) r))
+                       registry released)))
+      (swap! tx-state assoc :owned-locks retained))
+    (locks/release-advisory-locks! session-id :xact (or (:advisory-holds savepoint) #{}))))
+
 (defn- handle-rollback-to-savepoint
   "ROLLBACK TO SAVEPOINT name — rolls back changes since the named
    savepoint (which remains active). Locks acquired after the target
@@ -7582,15 +7639,8 @@
                     owned-locks begin-max-tx ddl-version]} target
             target-temp-tables (:temp-tables target)
             current-ddl-version (long (or (:ddl-version @tx-state) 0))
-            target-ddl-version (long (or ddl-version 0))
-            current-locks (:owned-locks @tx-state)
-            to-release (clojure.set/difference current-locks
-                                               (or owned-locks #{}))]
-        (when (seq to-release)
-          (swap! lock-registry
-                 (fn [reg]
-                   (reduce (fn [r k] (dissoc r k))
-                           reg to-release))))
+            target-ddl-version (long (or ddl-version 0))]
+        (release-locks-to! tx-state target)
         (when (> current-ddl-version target-ddl-version)
           (invalidate-schema-cache!))
         (guc/rollback-to-savepoint! session-state name)
@@ -9941,44 +9991,58 @@
          conn parsed nextval-resolver call-seen
          :tx-wrap (:tx-wrap ctx))))))
 
+(defn- locked-write-targets
+  "Match UPDATE/DELETE targets and lock their physical rows. READ COMMITTED
+   may recompute on a newer basis. A transaction snapshot keeps its original
+   matches and rejects rows written since that snapshot (nodeModifyTable.c)."
+  [{:keys [conn tx-state session-state]} parsed match]
+  (let [session-id (:session-id @tx-state)
+        fixed? (transaction-snapshot? tx-state session-state)]
+    (when (and (not fixed?) (empty? (:tx-buffer @tx-state)))
+      (rebase-tx-state! conn tx-state))
+    (loop []
+      (let [{:keys [speculative-db transaction-snapshot eid->tempid]} @tx-state
+            result (with-cte-namespaces parsed (match speculative-db))
+            ;; Evaluating a SET expression may reserve sequence values. Their
+            ;; proven sequence-only window is already checkpointed by nextval.
+            ;; Retrying from the pre-evaluation watermark would run it again.
+            begin-max-tx (:begin-max-tx @tx-state)
+            ;; A speculative insert can allocate the same integer EID as an
+            ;; unrelated concurrent insert. Only durable snapshot rows share
+            ;; a lock identity and a version to validate.
+            local-row? (fn [eid] (and transaction-snapshot (contains? eid->tempid eid)
+                                      (empty? (dbi/datoms transaction-snapshot :eavt [eid]))))
+            eids (filterv #(and (integer? %) (not (local-row? %))) (:eids result))]
+        (if (and session-id (seq eids) (nil? (:origin-db speculative-db)))
+          (do
+            (lock-physical-rows! speculative-db (:table parsed) session-id tx-state eids)
+            ;; The holder can commit immediately before our first probe. Check
+            ;; after acquiring the locks, even when acquisition never waited.
+            (if fixed?
+              (let [current (d/db conn)
+                    end (:max-tx current)]
+                (when (> (long end) (long begin-max-tx))
+                  (let [writes (ring-write-eas-graced (db-ring-key current) begin-max-tx end)
+                        targets (set eids)]
+                    (when (or (= ::gap writes)
+                              (and (set? writes) (some #(contains? targets (first %)) writes)))
+                      (throw (ex-info "could not serialize access due to concurrent update"
+                                      {:error :serialization-failure})))))
+                result)
+              (do
+                (rebase-tx-state! conn tx-state)
+                (if (= begin-max-tx (:begin-max-tx @tx-state))
+                  result
+                  (recur)))))
+          result)))))
+
 (defn- exec-update
   [ctx parsed]
   (let [{:keys [conn schema tx-state]} ctx]
     (if (:in-tx? @tx-state)
       (try
-        (let [session-id (:session-id @tx-state)
-              ;; PG-style row locking: block on rows another in-flight tx
-              ;; has updated instead of computing against their old values
-              ;; and aborting at commit. On a wait, rebase the speculative
-              ;; overlay and RECOMPUTE the row match + SET expressions —
-              ;; the awaited holder committed new values. Loop terminates:
-              ;; locks acquired on one pass never conflict on the next.
-              ;; First write of the tx: re-anchor the snapshot on the latest
-              ;; committed db (buffer empty → free). This is PG READ
-              ;; COMMITTED's per-statement snapshot: it shrinks the commit
-              ;; conflict window from BEGIN→COMMIT to first-write→COMMIT.
-              _ (when (empty? (:tx-buffer @tx-state))
-                  (rebase-tx-state! conn tx-state))
-              {:keys [eids tx-data] :as built}
-              (loop []
-                (let [spec-db (:speculative-db @tx-state)
-                      {:keys [eids] :as built} (with-cte-namespaces parsed (build-update-tx ctx spec-db schema parsed))
-                      lockable (filterv integer? eids)]
-                  (if (and session-id (seq lockable)
-                           (nil? (:origin-db spec-db)))
-                    (let [watermark (:begin-max-tx @tx-state)
-                          _ (lock-physical-rows! spec-db (:table parsed) session-id tx-state lockable)
-                          ;; A conflicting holder may commit and release just
-                          ;; before our first registry probe, so "did we wait?"
-                          ;; is not a sufficient freshness signal. Recheck the
-                          ;; DB watermark after owning every target lock and
-                          ;; rebuild the statement on a rebased speculative DB
-                          ;; whenever it advanced.
-                          _ (rebase-tx-state! conn tx-state)]
-                      (if (not= watermark (:begin-max-tx @tx-state))
-                        (recur)
-                        built))
-                    built)))
+        (let [{:keys [eids tx-data] :as built}
+              (locked-write-targets ctx parsed #(build-update-tx ctx % schema parsed))
               spec-db (:speculative-db @tx-state)
               eid->tempid (:eid->tempid @tx-state)
               {:keys [tx-data after-rows after-groups updated-eids changed-columns]}
@@ -10077,26 +10141,9 @@
       (fire-statement-triggers! after child-table :update :after after-rows columns))))
 
 (defn- exec-buffered-delete
-  [{:keys [conn schema tx-state] :as ctx} parsed]
+  [{:keys [schema tx-state] :as ctx} parsed]
   (try
-    (let [session-id (:session-id @tx-state)
-          ;; Same blocking row-lock + rebase discipline as exec-update.
-          _ (when (empty? (:tx-buffer @tx-state))
-              (rebase-tx-state! conn tx-state))
-          matched
-          (loop []
-            (let [spec-db (:speculative-db @tx-state)
-                  {:keys [eids] :as built} (with-cte-namespaces parsed (match-delete-rows ctx spec-db schema parsed))
-                  lockable (filterv integer? eids)]
-              (if (and session-id (seq lockable)
-                       (nil? (:origin-db spec-db)))
-                (let [watermark (:begin-max-tx @tx-state)
-                      _ (lock-physical-rows! spec-db (:table parsed) session-id tx-state lockable)
-                      _ (rebase-tx-state! conn tx-state)]
-                  (if (not= watermark (:begin-max-tx @tx-state))
-                    (recur)
-                    built))
-                built)))
+    (let [matched (locked-write-targets ctx parsed #(match-delete-rows ctx % schema parsed))
           spec-db (:speculative-db @tx-state)
           eid->tempid (:eid->tempid @tx-state)
           {:keys [eids deleted-eids set-null-actions after-groups after-rows]}
@@ -16072,9 +16119,14 @@
 
       (markTransactionFailed [_]
         (when (:in-tx? @tx-state)
+          (release-locks-to! tx-state (peek (:savepoints @tx-state)))
           (swap! tx-state assoc :aborted? true)))
 
+      (bindSnapshot [_ sql parameter-count]
+        (acquire-first-snapshot! conn tx-state session-state sql (if (pos? parameter-count) :bind-parameters :bind)))
+
       (parse [this sql param-oids]
+        (acquire-first-snapshot! conn tx-state session-state sql :parse)
         ;; Translate once, return the parsed map as opaque state. The
         ;; wire layer caches it under the Parse stmt name and feeds it
         ;; back via executePrepared. Revalidation distinguishes refreshing
@@ -16370,6 +16422,7 @@
         ;; where a write outside an explicit BEGIN opens an implicit
         ;; transaction committed at Sync (commitImplicit) — making a
         ;; pipelined group (executemany / JDBC batch) atomic.
+        (acquire-first-snapshot! conn tx-state session-state (:sql parsed) :execute)
         (let [db (statement-read-db conn tx-state session-state (::temporal-override parsed))
               bound (binding [regoid/*db* db
                               regoid/*relation-db* nil
@@ -16437,6 +16490,7 @@
           (.execute this sql)))
 
       (execute [this sql]
+        (acquire-first-snapshot! conn tx-state session-state sql :execute)
         ;; Use the query planner for SQL execution.
         ;; *registered-databases* bound here too so Simple Query (which
         ;; doesn't go through `parse` first) sees the registry when it
@@ -16954,7 +17008,11 @@
                 (binding [*database-read-only?* true]
                   (pg-resolve/with-symbol-resolver (f))))
               (fn [f] (pg-resolve/with-symbol-resolver (f))))
-        statement (fn [f] (collecting-notices #(run f)))]
+        statement (fn [f]
+                    (let [^PgWireServer$QueryResult result (collecting-notices #(run f))]
+                      (when (and result (.error result))
+                        (.markTransactionFailed h))
+                      result))]
     (reify EmbeddedTransaction
       (stage-tx! [_ tx-data] (run #(stage-tx! h tx-data)))
       (embedded-replay-data [_] (run #(embedded-replay-data h)))
@@ -16964,6 +17022,7 @@
       (executeInGroup [_ sql multi-statement?]
         (statement #(.executeInGroup h sql multi-statement?)))
       (endQueryGroup [_] (run #(.endQueryGroup h)))
+      (bindSnapshot [_ sql n] (run #(.bindSnapshot h sql n)))
       (parse [_ sql oids] (run #(.parse h sql oids)))
       (reparse [_ sql oids previous] (run #(.reparse h sql oids previous)))
       (describeParams [_ parsed] (run #(.describeParams h parsed)))

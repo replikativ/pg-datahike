@@ -389,3 +389,54 @@
       (with-open [h (pg/make-query-handler *conn* {:tx-wrap (fn [ops] (swap! wrapped inc) ops)})]
         (is (= "INSERT 0 1" (:tag (ex h "INSERT INTO dst(k,n) SELECT id,0 FROM t WHERE id=2 FOR UPDATE"))))
         (is (pos? @wrapped))))))
+
+(deftest repeatable-read-detects-embedded-noop-update-returning
+  (with-open [a (mk-session)
+              b (mk-session)
+              wrapped (pg/make-query-handler *conn*
+                                             {:tx-wrap (fn [ops] [[:db.fn/call (fn [_ data] data) ops]])})]
+    (doseq [[writer assignment] [[b "name = name"] [wrapped "name = NULL"]]]
+      (testing assignment
+        (when (= assignment "name = NULL")
+          (is (= "UPDATE 1" (:tag (ex b "UPDATE t SET name = NULL WHERE id = 1")))))
+        (is (= "BEGIN" (:tag (ex a "BEGIN ISOLATION LEVEL REPEATABLE READ"))))
+        (is (= [["1"]] (:rows (ex a "SELECT id FROM t WHERE id = 1"))))
+        (let [result (ex writer (str "UPDATE t SET " assignment " WHERE id = 1 RETURNING id"))]
+          (is (= "UPDATE 1" (:tag result)))
+          (is (= [["1"]] (:rows result))))
+        (is (= "40001" (:sqlstate (ex a "DELETE FROM t WHERE id = 1 RETURNING id"))))
+        (is (= "ROLLBACK" (:tag (ex a "ROLLBACK"))))))))
+
+(deftest statement-error-releases-locks-before-client-rollback
+  (with-open [a (mk-session) b (mk-session)]
+    (doseq [savepoint? [false true]]
+      (let [lock-row (fn [^PgWireServer$QueryHandler s id]
+                       (ex s (str "SELECT id FROM t WHERE id=" id " FOR UPDATE NOWAIT")))
+            probe-row (fn [id]
+                        (ex b "BEGIN")
+                        (let [result (lock-row b id)]
+                          (ex b "ROLLBACK")
+                          (:sqlstate result)))]
+        (is (nil? (:err (ex a "BEGIN"))))
+        (is (nil? (:err (lock-row a 1))))
+        (is (nil? (:err (ex a "SELECT pg_advisory_xact_lock(101)"))))
+        (is (nil? (:err (ex a "SELECT pg_advisory_lock(103)"))))
+        (when savepoint?
+          (is (nil? (:err (ex a "SAVEPOINT s")))))
+        (is (nil? (:err (lock-row a 2))))
+        (is (nil? (:err (ex a "SELECT pg_advisory_xact_lock(102)"))))
+        (is (= "22012" (:sqlstate (ex a "SELECT 1/0"))))
+        (is (= "25P02" (:sqlstate (ex a "SELECT 1"))))
+        (is (= (when savepoint? "55P03") (probe-row 1)))
+        (is (nil? (probe-row 2)))
+        (ex b "BEGIN")
+        (doseq [[key available?] [[101 (not savepoint?)] [102 true] [103 false]]]
+          (is (= [[(if available? "t" "f")]]
+                 (:rows (ex b (str "SELECT pg_try_advisory_xact_lock(" key ")"))))))
+        (ex b "ROLLBACK")
+        (when savepoint?
+          (is (nil? (:err (ex a "ROLLBACK TO s"))))
+          (is (nil? (:err (lock-row a 2))))
+          (is (= "55P03" (probe-row 2))))
+        (ex a "ROLLBACK")
+        (is (= [["t"]] (:rows (ex a "SELECT pg_advisory_unlock(103)"))))))))

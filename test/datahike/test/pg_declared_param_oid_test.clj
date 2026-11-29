@@ -779,6 +779,54 @@
       (send-msg! out \Q (cstr "ROLLBACK"))
       (read-until-ready in))))
 
+(deftest bind-error-releases-row-locks-before-sync
+  (simple "CREATE TABLE abort_probe (id int PRIMARY KEY)")
+  (simple "INSERT INTO abort_probe VALUES (1)")
+  (with-conn
+    (fn [in out]
+      (send-msg! out \Q (cstr "BEGIN; SELECT id FROM abort_probe FOR UPDATE"))
+      (is (= [["1"]] (:rows (decode (read-until-ready in)))))
+      (send-msg! out \B (bind-body "missing_statement" []))
+      (send-msg! out \H (byte-array 0))
+      (is (= "26000" (get-in (decode (read-until-tag in \E)) [:error \C])))
+      ;; The resource owner has already aborted when the error arrives.
+      ;; A second session can lock the row before the first even sends Sync.
+      (is (= [["1"]] (:rows (simple "BEGIN; SELECT id FROM abort_probe FOR UPDATE NOWAIT; COMMIT"))))
+      (send-msg! out \S (byte-array 0))
+      (read-until-ready in)
+      (send-msg! out \Q (cstr "SELECT 1"))
+      (is (= "25P02" (get-in (decode (read-until-ready in)) [:error \C])))
+      (send-msg! out \Q (cstr "ROLLBACK"))
+      (read-until-ready in))))
+
+(deftest repeatable-read-acquires-snapshot-at-parse-or-bind
+  (simple "CREATE TABLE rr_protocol (v int)")
+  (simple "INSERT INTO rr_protocol VALUES (0)")
+  (doseq [phase [:parse :bind]]
+    (testing (name phase)
+      (simple "UPDATE rr_protocol SET v = 1")
+      (with-conn
+        (fn [in out]
+          (let [parse! #(do (send-msg! out \P (ba (cstr "s") (cstr "SELECT v FROM rr_protocol") [:i16 0]))
+                            (send-msg! out \S (byte-array 0))
+                            (is (nil? (:error (decode (read-until-ready in))))))]
+            ;; For the Bind case, the named statement was prepared before BEGIN.
+            (when (= phase :bind) (parse!))
+            (send-msg! out \Q (cstr "BEGIN ISOLATION LEVEL REPEATABLE READ"))
+            (read-until-ready in)
+            (if (= phase :parse)
+              (parse!)
+              (do (send-msg! out \B (bind-body "s" []))
+                  (send-msg! out \H (byte-array 0))
+                  (is (= \2 (ffirst (read-until-tags in #{\2 \E}))))))
+            (is (nil? (:error (simple "UPDATE rr_protocol SET v = 2"))))
+            (when (= phase :parse) (send-msg! out \B (bind-body "s" [])))
+            (send-msg! out \E (ba (cstr "") [:i32 0]))
+            (send-msg! out \S (byte-array 0))
+            (is (= [["1"]] (:rows (decode (read-until-ready in)))))
+            (send-msg! out \Q (cstr "ROLLBACK"))
+            (read-until-ready in)))))))
+
 (deftest undeclared-param-still-defaults-to-text
   (testing "a 0 slot resolves to TEXT — never 0, which sends asyncpg into
             infinite type introspection"

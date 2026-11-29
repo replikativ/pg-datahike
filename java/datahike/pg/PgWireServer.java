@@ -255,6 +255,9 @@ public final class PgWireServer {
          */
         default Object planCacheToken() { return null; }
 
+        /** Acquire the transaction snapshot needed for Bind and parameter input. */
+        default void bindSnapshot(String sql, int parameterCount) {}
+
         /**
          * The query string now being executed, as the client submitted
          * it. PostgreSQL calls this {@code debug_query_string}, and
@@ -1282,7 +1285,7 @@ public final class PgWireServer {
                                 QueryResult cr = handler.copyComplete();
                                 failed = cr != null && cr.error != null;
                                 if (failed) {
-                                    sendError(out, "ERROR",
+                                    sendTransactionError(out, handler, txStatus,
                                             cr.sqlstate != null ? cr.sqlstate : "XX000",
                                             cr.error, cr.errorFields);
                                 } else {
@@ -1294,7 +1297,7 @@ public final class PgWireServer {
                             case 'f' -> {
                                 String reason = readCopyFailReason(body);
                                 handler.copyAbort(reason);
-                                sendError(out, "ERROR", "57014",
+                                sendTransactionError(out, handler, txStatus, "57014",
                                         "COPY from stdin failed: " + reason);
                                 failed = true;
                             }
@@ -1303,7 +1306,7 @@ public final class PgWireServer {
                             case 'X' -> { return; }
                             default -> {
                                 handler.copyAbort("unexpected message type during COPY-IN: " + (char) msgType);
-                                sendError(out, "ERROR", "08P01",
+                                sendTransactionError(out, handler, txStatus, "08P01",
                                         "Unsupported message during COPY-IN: " + (char) msgType);
                                 failed = true;
                             }
@@ -1311,7 +1314,6 @@ public final class PgWireServer {
                         SimpleQuery simpleQuery = copyState.simpleQuery;
                         copyState.active = false;
                         copyState.simpleQuery = null;
-                        if (failed && txStatus[0] == 'T') txStatus[0] = 'E';
                         if (simpleQuery == null) {
                             // Extended COPY finishes Execute. Sync ends the group.
                             inError[0] = failed;
@@ -1364,10 +1366,9 @@ public final class PgWireServer {
                         case 'H' -> {
                             QueryResult hFlushErr = flushExtHeld(out, handler, extBatch);
                             if (hFlushErr != null) {
-                                sendError(out, "ERROR",
+                                sendTransactionError(out, handler, txStatus,
                                           hFlushErr.sqlstate != null ? hFlushErr.sqlstate : "XX000",
                                           hFlushErr.error, hFlushErr.errorFields);
-                                if (txStatus[0] == 'T') txStatus[0] = 'E';
                             } else if (extBatch.cur.size() > 0) {
                                 extBatch.cur.writeTo(out);
                             }
@@ -1383,7 +1384,7 @@ public final class PgWireServer {
                             // libpq-based clients block in
                             // PQgetResult waiting for it
                             // (postgres.c:4650-4700).
-                            sendError(out, "ERROR", "08P01",
+                            sendTransactionError(out, handler, txStatus, "08P01",
                                     "Unsupported message type: " + (char) msgType);
                             sendReadyForQuery(out, txStatus[0]);
                             out.flush();
@@ -1407,17 +1408,10 @@ public final class PgWireServer {
                         extBatch.clear();
                         inError[0] = true;
                     }
-                    sendError(out, "ERROR", sqlstate,
+                    sendTransactionError(out, handler, txStatus, sqlstate,
                             e.getMessage() != null ? e.getMessage() : e.getClass().getName(),
                             fields);
                     out.flush();
-                    // Auto-transition T→E on any error during an open transaction.
-                    // Matches PG: the first error in a tx aborts it, subsequent
-                    // statements get 25P02 until ROLLBACK.
-                    if (txStatus[0] == 'T') {
-                        handler.markTransactionFailed();
-                        txStatus[0] = 'E';
-                    }
                 }
                 // Statement-boundary cleanup (runs after success or
                 // error). Clear any pending cancel flag so an
@@ -1797,11 +1791,7 @@ public final class PgWireServer {
         try {
             checkUnterminatedComment(sql);
         } catch (PgProtocolException e) {
-            sendError(out, "ERROR", e.sqlstate, e.getMessage());
-            if (txStatus[0] == 'T') {
-                handler.markTransactionFailed();
-                txStatus[0] = 'E';
-            }
+            sendTransactionError(out, handler, txStatus, e.sqlstate, e.getMessage());
             handler.endQueryGroup();
             sendReadyForQuery(out, txStatus[0]);
             out.flush();
@@ -1851,8 +1841,7 @@ public final class PgWireServer {
             AtomicBoolean flag = CANCEL_FLAG.get();
             if (flag != null && flag.getAndSet(false)) {
                 Thread.interrupted();
-                sendError(out, "ERROR", "57014", "canceling statement due to user request");
-                if (txStatus[0] == 'T') txStatus[0] = 'E';
+                sendTransactionError(out, handler, txStatus, "57014", "canceling statement due to user request");
                 errored = true;
                 break;
             }
@@ -1876,10 +1865,9 @@ public final class PgWireServer {
                 if (!head.startsWith("insert")) {
                     QueryResult preFlushErr = flushBatch(out, handler, batch);
                     if (preFlushErr != null) {
-                        sendError(out, "ERROR",
+                        sendTransactionError(out, handler, txStatus,
                                 preFlushErr.sqlstate != null ? preFlushErr.sqlstate : "XX000",
                                 preFlushErr.error, preFlushErr.errorFields);
-                        if (txStatus[0] == 'T') txStatus[0] = 'E';
                         errored = true;
                         break;
                     }
@@ -1912,10 +1900,9 @@ public final class PgWireServer {
                 sendNotices(out, result);
 
                 if (result.error != null) {
-                    sendError(out, "ERROR",
+                    sendTransactionError(out, handler, txStatus,
                             result.sqlstate != null ? result.sqlstate : "XX000",
                             result.error, result.errorFields);
-                    if (txStatus[0] == 'T') txStatus[0] = 'E';
                     errored = true;
                 } else if (result.batchable) {
                     // Hold the CommandComplete and park the tx-data
@@ -1933,10 +1920,9 @@ public final class PgWireServer {
                     // outer loop's COPY-IN dispatch handles those.
                     QueryResult flushErr = flushBatch(out, handler, batch);
                     if (flushErr != null) {
-                        sendError(out, "ERROR",
+                        sendTransactionError(out, handler, txStatus,
                                 flushErr.sqlstate != null ? flushErr.sqlstate : "XX000",
                                 flushErr.error, flushErr.errorFields);
-                        if (txStatus[0] == 'T') txStatus[0] = 'E';
                         errored = true;
                         break;
                     }
@@ -1952,10 +1938,9 @@ public final class PgWireServer {
                     // to enter, because the server does all the talking.
                     QueryResult flushErr = flushBatch(out, handler, batch);
                     if (flushErr != null) {
-                        sendError(out, "ERROR",
+                        sendTransactionError(out, handler, txStatus,
                                 flushErr.sqlstate != null ? flushErr.sqlstate : "XX000",
                                 flushErr.error, flushErr.errorFields);
-                        if (txStatus[0] == 'T') txStatus[0] = 'E';
                         errored = true;
                         break;
                     }
@@ -1967,10 +1952,9 @@ public final class PgWireServer {
                     // flush failure as the per-stmt error.
                     QueryResult flushErr = flushBatch(out, handler, batch);
                     if (flushErr != null) {
-                        sendError(out, "ERROR",
+                        sendTransactionError(out, handler, txStatus,
                                 flushErr.sqlstate != null ? flushErr.sqlstate : "XX000",
                                 flushErr.error, flushErr.errorFields);
-                        if (txStatus[0] == 'T') txStatus[0] = 'E';
                         errored = true;
                         break;
                     }
@@ -1978,10 +1962,9 @@ public final class PgWireServer {
                 } else {
                     QueryResult flushErr = flushBatch(out, handler, batch);
                     if (flushErr != null) {
-                        sendError(out, "ERROR",
+                        sendTransactionError(out, handler, txStatus,
                                 flushErr.sqlstate != null ? flushErr.sqlstate : "XX000",
                                 flushErr.error, flushErr.errorFields);
-                        if (txStatus[0] == 'T') txStatus[0] = 'E';
                         errored = true;
                         break;
                     }
@@ -1994,9 +1977,8 @@ public final class PgWireServer {
                     completeSimpleCommand(out, query, result.commandTag);
                 }
             } catch (Exception e) {
-                sendError(out, "ERROR", "XX000",
+                sendTransactionError(out, handler, txStatus, "XX000",
                         e.getMessage() != null ? e.getMessage() : e.getClass().getName());
-                if (txStatus[0] == 'T') txStatus[0] = 'E';
                 errored = true;
             }
         }
@@ -2016,10 +1998,9 @@ public final class PgWireServer {
         } else {
             QueryResult flushErr = flushBatch(out, handler, batch, query);
             if (flushErr != null) {
-                sendError(out, "ERROR",
+                sendTransactionError(out, handler, txStatus,
                         flushErr.sqlstate != null ? flushErr.sqlstate : "XX000",
                         flushErr.error, flushErr.errorFields);
-                if (txStatus[0] == 'T') txStatus[0] = 'E';
             } else {
                 // End-of-'Q' is the boundary of the implicit transaction
                 // this Simple Query opened — commit it (no-op for an
@@ -2027,10 +2008,9 @@ public final class PgWireServer {
                 // commit failure (e.g. 40001) becomes an ErrorResponse.
                 QueryResult implErr = handler.commitImplicit();
                 if (implErr != null && implErr.error != null) {
-                    sendError(out, "ERROR",
+                    sendTransactionError(out, handler, txStatus,
                             implErr.sqlstate != null ? implErr.sqlstate : "XX000",
                             implErr.error, implErr.errorFields);
-                    if (txStatus[0] == 'T') txStatus[0] = 'E';
                 } else if (query.finalTag != null) {
                     sendCommandComplete(out, query.finalTag);
                 }
@@ -2535,6 +2515,7 @@ public final class PgWireServer {
                 + " parameters, but prepared statement \"" + stmtName
                 + "\" requires " + stmt.paramOids.length);
         }
+        handler.bindSnapshot(stmt.sql, numParams);
         // 1-indexed so ParamRef{idx=N} → bound[N]. Length = numParams + 1,
         // index 0 stays null.
         Object[] bound = new Object[numParams + 1];
@@ -2900,10 +2881,9 @@ public final class PgWireServer {
         // sent to the client, so this is wire-consistent.
         QueryResult flushErr = flushExtHeld(out, handler, extBatch);
         if (flushErr != null) {
-            sendError(out, "ERROR",
+            sendTransactionError(out, handler, txStatus,
                       flushErr.sqlstate != null ? flushErr.sqlstate : "XX000",
                       flushErr.error, flushErr.errorFields);
-            if (txStatus[0] == 'T') txStatus[0] = 'E';
         } else if (extBatch.cur.size() > 0) {
             extBatch.cur.writeTo(out);
         }
@@ -2917,10 +2897,9 @@ public final class PgWireServer {
         if (flushErr == null) {
             QueryResult implErr = handler.commitImplicit();
             if (implErr != null && implErr.error != null) {
-                sendError(out, "ERROR",
+                sendTransactionError(out, handler, txStatus,
                           implErr.sqlstate != null ? implErr.sqlstate : "XX000",
                           implErr.error, implErr.errorFields);
-                if (txStatus[0] == 'T') txStatus[0] = 'E';
             }
         }
         // A non-holdable portal is transaction-scoped. Sync ends an implicit
@@ -3277,6 +3256,19 @@ public final class PgWireServer {
         int end = body.length;
         while (end > 0 && body[end - 1] == 0) end--;
         return new String(body, 0, end, StandardCharsets.UTF_8);
+    }
+
+    private void sendTransactionError(DataOutputStream out, QueryHandler handler, char[] txStatus,
+                                      String code, String message) throws IOException {
+        sendTransactionError(out, handler, txStatus, code, message, null);
+    }
+
+    private void sendTransactionError(DataOutputStream out, QueryHandler handler, char[] txStatus,
+                                      String code, String message, java.util.Map<String, String> fields)
+            throws IOException {
+        handler.markTransactionFailed();
+        if (txStatus[0] == 'T') txStatus[0] = 'E';
+        sendError(out, "ERROR", code, message, fields);
     }
 
     private void sendError(DataOutputStream out, String severity, String code, String message) throws IOException {

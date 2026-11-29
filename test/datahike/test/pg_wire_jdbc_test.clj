@@ -771,6 +771,68 @@
           (is (.next rs))
           (is (= "Eve" (.getString rs 1))))))))
 
+(defn- scalar-int [^java.sql.Statement statement ^String sql]
+  (with-open [rs (.executeQuery statement sql)]
+    (when (.next rs) (.getInt rs 1))))
+
+(deftest repeatable-read-locks-the-snapshot-row-version
+  (doseq [mode ["simple" "extended"]]
+    (testing mode
+      (with-open [a (open {:preferQueryMode mode})
+                  b (open {:preferQueryMode mode})
+                  reader (.createStatement a)
+                  writer (.createStatement b)]
+        (let [age "SELECT age FROM t WHERE id = 1"]
+          (.executeUpdate writer "UPDATE t SET age = 30 WHERE id = 1")
+          (.execute reader "BEGIN")
+          (.execute reader "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+          (.execute reader "SAVEPOINT before_first_read")
+          (.execute reader "SHOW transaction_isolation")
+          ;; Transaction control commands did not yet establish a snapshot.
+          (.executeUpdate writer "UPDATE t SET age = 31 WHERE id = 1")
+          (is (= 31 (scalar-int reader age)))
+          (.executeUpdate writer "UPDATE t SET age = 32 WHERE id = 1")
+          (.execute reader "ROLLBACK TO before_first_read")
+          (is (= 31 (scalar-int reader age)))
+          ;; Conflict is per tuple, including writes to a different column.
+          (doseq [sql ["UPDATE t SET name = 'stale' WHERE id = 1 RETURNING age"
+                       "DELETE FROM t WHERE age = 31 RETURNING age"]]
+            (is (= "40001" (try (.execute reader sql) nil
+                                (catch SQLException e (.getSQLState e)))))
+            (.execute reader "ROLLBACK TO before_first_read"))
+          (.execute reader "ROLLBACK")
+          ;; A disjoint commit must neither abort the write nor refresh reads.
+          (.execute reader "BEGIN ISOLATION LEVEL REPEATABLE READ")
+          (is (= 32 (scalar-int reader age)))
+          (.executeUpdate writer "UPDATE t SET age = 33 WHERE id = 1")
+          (is (= 1 (.executeUpdate reader "UPDATE t SET name = 'fresh' WHERE id = 2")))
+          (is (= 32 (scalar-int reader age)))
+          (is (= 0 (.executeUpdate reader "DELETE FROM t WHERE age = 33 AND id = 1")))
+          (.execute reader "COMMIT"))))))
+
+(deftest repeatable-read-noop-and-private-row-versions
+  (with-open [a (open {}) b (open {})
+              reader (.createStatement a) writer (.createStatement b)]
+    (.executeUpdate writer "UPDATE t SET age = NULL WHERE id = 1")
+    (doseq [sql ["UPDATE t SET name = name WHERE id = 1"
+                 "UPDATE t SET age = NULL WHERE id = 1"]]
+      (.execute reader "BEGIN ISOLATION LEVEL REPEATABLE READ")
+      (is (= 1 (scalar-int reader "SELECT id FROM t WHERE id = 1")))
+      (is (= 1 (.executeUpdate writer sql)))
+      (is (= "40001" (try (.executeUpdate reader "DELETE FROM t WHERE id = 1") nil
+                          (catch SQLException e (.getSQLState e)))))
+      (.execute reader "ROLLBACK"))
+    ;; Both inserts allocate from the same basis. The peer's UPDATE belongs
+    ;; to its own row even when the speculative integer EIDs coincide.
+    (.execute reader "BEGIN ISOLATION LEVEL REPEATABLE READ")
+    (.executeUpdate reader "INSERT INTO t (id, age) VALUES (101, 10)")
+    (.executeUpdate writer "INSERT INTO t (id, age) VALUES (102, 20)")
+    (.executeUpdate writer "UPDATE t SET age = 21 WHERE id = 102")
+    (is (= 1 (.executeUpdate reader "UPDATE t SET age = 11 WHERE id = 101")))
+    (.execute reader "COMMIT")
+    (is (= 11 (scalar-int writer "SELECT age FROM t WHERE id = 101")))
+    (is (= 21 (scalar-int writer "SELECT age FROM t WHERE id = 102")))))
+
 (deftest transaction-local-retractions-survive-rebase
   (with-conn [c {}]
     (with-conn [other {}]
