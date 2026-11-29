@@ -6312,6 +6312,17 @@
           view)))
     (do (rebase-onto! base tx-state) nil)))
 
+(defn- reads-command-view? [sql]
+  (let [head (some->> (cls/tokenize sql) (drop-while #(= ";" (:text %)))
+                      first :text str/lower-case)]
+    (and (contains? #{"select" "table" "values" "with" "(" "declare" "explain"} head)
+         ;; Standalone sequence functions use their own session state and
+         ;; durable reservation path. Rebasing the row buffer first can
+         ;; raise a deferred COMMIT conflict before nextval reserves its value.
+         (or (not= "select" head)
+             (not (contains? #{:nextval :currval :lastval :setval}
+                             (:kind (cls/classify sql))))))))
+
 (defn- read-command-db
   "Select the command view. A parsed SELECT passes nil for SQL at Bind.
    Classify the first token only if a new commit might affect this read."
@@ -6324,10 +6335,7 @@
                        (not (:branch @session-state)) (not (:commit-id @session-state)))
         base (when eligible? (d/db conn))
         view (when (and base (> (long (:max-tx base)) (long begin-max-tx))
-                        (or (nil? sql)
-                            (contains? #{"select" "table" "values" "with" "(" "declare" "explain"}
-                                       (some->> (cls/tokenize sql) (drop-while #(= ";" (:text %)))
-                                                first :text str/lower-case))))
+                        (or (nil? sql) (reads-command-view? sql)))
                (try (refresh-read-view! base tx-state state)
                     (catch Exception e
                       (let [[code message fields] (errors/classify-exception e)]
