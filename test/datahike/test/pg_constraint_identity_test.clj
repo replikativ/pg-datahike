@@ -7,6 +7,7 @@
    Expectations are PostgreSQL 17.7's."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [datahike.api :as d]
+            [datahike.test.pg-migration-fixture :as migration]
             [datahike.pg.server :as pg])
   (:import [java.sql Connection DriverManager SQLException]))
 
@@ -109,7 +110,7 @@
     ;; alone, one of a table that DROP TABLE left behind.
     (d/transact *conn* [{:pg/check-name "live_a_check" :pg/check-table "live" :pg/check-expr "a > 0"}
                         {:pg/check-name "gone_a_check" :pg/check-table "gone" :pg/check-expr "a > 0"}])
-    (#'pg/ensure-pg-schema! *conn*)
+    (migration/ensure-pg-schema! *conn*)
     (let [db (d/db *conn*)]
       (is (= #{["live_a_check" "live"]}
              (d/q '{:find [?n ?t] :where [[?e :pg/check-conname ?n] [?e :pg/check-table ?t]]} db)))

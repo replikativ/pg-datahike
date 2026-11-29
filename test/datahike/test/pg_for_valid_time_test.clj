@@ -340,3 +340,12 @@
     (is (true?  (eq 100 200 100 200)))
     (is (false? (eq 100 200 100 201)))
     (is (false? (eq 100 200 99 200)))))
+(deftest temporal-keywords-in-opaque-tokens
+  (doseq [sql ["SELECT $$FOR VALID_TIME ALL$$"
+               "SELECT $body$FOR SYSTEM_TIME ALL$body$"
+               "SELECT 1 /* outer /* inner */ FOR VALID_TIME ALL */"]]
+    (is (= {:sql sql :override nil} (temporal/preprocess sql))))
+  (let [prefix "SELECT $$FOR VALID_TIME ALL$$ FROM t"
+        result (temporal/preprocess (str prefix " FOR SYSTEM_TIME ALL"))]
+    (is (= prefix (.trim ^String (:sql result))))
+    (is (= {:as-of :all} (:override result)))))

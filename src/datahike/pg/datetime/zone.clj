@@ -34,7 +34,7 @@
             [clojure.java.io :as io]
             [datahike.pg.datetime.tokens :as tokens])
   (:import [java.time Instant LocalDateTime ZoneId ZoneOffset]
-           [java.time.zone ZoneRules ZoneRulesException]))
+           [java.time.zone ZoneRulesException]))
 
 (def ^:private posix-tz
   "A POSIX TZ string of the simplest shape: a name, then an offset.

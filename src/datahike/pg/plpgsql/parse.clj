@@ -57,11 +57,6 @@
 ;; Slicing an embedded SQL fragment
 ;; ============================================================================
 
-(def ^:private block-openers
-  "Words that open a nested construct, so a terminator inside one does
-   not end the fragment we are slicing."
-  #{"case" "if" "loop"})
-
 (defn- fragment
   "The SQL source from token `i` up to the first `stop?` token at
    nesting depth zero. Returns [source-text index-of-stop-token].
@@ -284,7 +279,7 @@
 
 (defn- parse-loop-body
   "`LOOP stmts END LOOP [label];`"
-  [src ts i label]
+  [src ts i]
   (let [i (expect-kw ts i "loop")
         [body j] (parse-statements src ts i)
         j (expect-kw ts j "end")
@@ -316,12 +311,12 @@
             [to by] (if-let [m (re-find #"(?is)^(.*?)\bby\b(.*)$" rest-src)]
                       [(nth m 1) (nth m 2)]
                       [rest-src nil])
-            [body k] (parse-loop-body src ts j label)]
+            [body k] (parse-loop-body src ts j)]
         [{:node :for-range :var (first targets) :from (str/trim from)
           :to (str/trim to) :by (some-> by str/trim) :reverse? (boolean reverse?)
           :body body :label label}
          k])
-      (let [[body k] (parse-loop-body src ts j label)]
+      (let [[body k] (parse-loop-body src ts j)]
         [{:node :for-query :vars targets :query head :body body :label label} k]))))
 
 (defn- parse-foreach [src ts i label]
@@ -339,7 +334,7 @@
         i (expect-kw ts i "in")
         i (expect-kw ts i "array")
         [arr j] (fragment src ts i #(kw? % "loop"))
-        [body k] (parse-loop-body src ts j label)]
+        [body k] (parse-loop-body src ts j)]
     [{:node :foreach :vars targets :slice slice :array arr :body body :label label} k]))
 
 (defn- parse-into
@@ -366,13 +361,13 @@
   (let [t (tok ts i)
         w (some-> (ident-text t) str/lower-case)
         ;; `<<label>>` prefixes a loop or a block.
-        [label i w t]
+        [label i w]
         (if (and (= :op (:type t)) (= "<<" (:text t)))
           (let [nm (ident-text (tok ts (inc i)))
                 i (+ i 3)                                  ; name and `>>`
                 t (tok ts i)]
-            [nm i (some-> (ident-text t) str/lower-case) t])
-          [nil i w t])]
+            [nm i (some-> (ident-text t) str/lower-case)])
+          [nil i w])]
     (case w
       "declare" (parse-block src ts i label)
       "begin"   (parse-block src ts i label)
@@ -380,11 +375,11 @@
       "case"    (parse-case src ts i)
       "raise"   (parse-raise src ts i)
 
-      "loop" (let [[body j] (parse-loop-body src ts i label)]
+      "loop" (let [[body j] (parse-loop-body src ts i)]
                [{:node :loop :body body :label label} j])
 
       "while" (let [[c j] (fragment src ts (inc i) #(kw? % "loop"))
-                    [body k] (parse-loop-body src ts j label)]
+                    [body k] (parse-loop-body src ts j)]
                 [{:node :while :cond c :body body :label label} k])
 
       "for"     (parse-for src ts i label)

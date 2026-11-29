@@ -25,7 +25,7 @@
 
 (use-fixtures :each fixture)
 
-(defn- ^Connection jdbc []
+(defn- jdbc ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port*
         "/explain_metadata?user=x&password=x&sslmode=disable&binaryTransfer=false")))
@@ -135,12 +135,11 @@
     (is (= [["1"]] (rows c "SELECT count(*) FROM explain_effects")))))
 
 (deftest set-operation-unknown-literals-resolve-before-virtual-schema
-  (with-open [c (jdbc)]
-    (let [db (d/db *conn*)]
-      (binding [params/*analysis-only?* true]
-        (let [p (sql/parse-sql "SELECT * FROM (SELECT NULL AS n UNION ALL SELECT 1) t"
-                               (:schema db) db)]
-          (is (= [types/oid-int4] (mapv :oid (stmt/visible-output-columns p nil)))))))))
+  (let [db (d/db *conn*)]
+    (binding [params/*analysis-only?* true]
+      (let [p (sql/parse-sql "SELECT * FROM (SELECT NULL AS n UNION ALL SELECT 1) t"
+                             (:schema db) db)]
+        (is (= [types/oid-int4] (mapv :oid (stmt/visible-output-columns p nil))))))))
 
 (deftest explain-sequence-relations-use-only-identity-metadata
   (with-open [c (jdbc)]
@@ -189,19 +188,18 @@
                          "CROSS JOIN explain_right r UNION ALL SELECT 1) t"))))))
 
 (deftest cast-and-set-operation-modifiers-are-static-metadata
-  (with-open [c (jdbc)]
-    (let [db (d/db *conn*)
-          columns (fn [text]
-                    (binding [params/*analysis-only?* true]
-                      (stmt/visible-output-columns (sql/parse-sql text (:schema db) db) nil)))]
-      (is (= [9 (types/encode-numeric-typmod 5 2)]
-             (mapv :typmod (columns "SELECT 'a'::varchar(5) AS v,1::numeric(5,2) AS n"))))
-      (is (= [9] (mapv :typmod
-                       (columns (str "SELECT * FROM(SELECT 'a'::varchar(5) AS v "
-                                     "UNION ALL SELECT 'b'::varchar(5)) t")))))
-      (is (= [nil] (mapv :typmod
-                         (columns (str "SELECT * FROM(SELECT 'a'::varchar(3) AS v "
-                                       "UNION ALL SELECT 'b'::varchar(5)) t"))))))))
+  (let [db (d/db *conn*)
+        columns (fn [text]
+                  (binding [params/*analysis-only?* true]
+                    (stmt/visible-output-columns (sql/parse-sql text (:schema db) db) nil)))]
+    (is (= [9 (types/encode-numeric-typmod 5 2)]
+           (mapv :typmod (columns "SELECT 'a'::varchar(5) AS v,1::numeric(5,2) AS n"))))
+    (is (= [9] (mapv :typmod
+                     (columns (str "SELECT * FROM(SELECT 'a'::varchar(5) AS v "
+                                   "UNION ALL SELECT 'b'::varchar(5)) t")))))
+    (is (= [nil] (mapv :typmod
+                       (columns (str "SELECT * FROM(SELECT 'a'::varchar(3) AS v "
+                                     "UNION ALL SELECT 'b'::varchar(5)) t")))))))
 
 (deftest unsupported-nominal-array-identity-is-not-laundered-to-text
   (with-open [c (jdbc)]

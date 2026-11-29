@@ -603,12 +603,6 @@
                     (if (some? b) b true))}
       :else {:kind :generic-sql})))
 
-(defn- next-ident-after
-  "Skip a (possibly empty) run of non-ident tokens and return the next
-   ident token or nil."
-  [toks]
-  (first (filter ident-tok? toks)))
-
 (defn- alter-table-rls?
   "Match ALTER TABLE … (ENABLE|DISABLE|FORCE|NO FORCE) ROW LEVEL SECURITY.
    Token stream starts AFTER the `ALTER TABLE [IF EXISTS] name`."
@@ -848,12 +842,6 @@
 ;; ("conflicting or redundant options") and that check belongs with the
 ;; other validation, in ddl/sequence-params.
 ;; ============================================================================
-
-(def ^:private seq-opt-keywords
-  "Words that begin a sequence option. Used to decide whether a bare
-   RESTART is followed by its optional value or by the next option."
-  #{"as" "cache" "cycle" "increment" "logged" "maxvalue" "minvalue" "no"
-    "owned" "restart" "sequence" "start" "unlogged"})
 
 (defn- read-signed-number
   "Consume `[+|-] <number>`, returning [value remaining-toks] or nil.

@@ -480,7 +480,7 @@
                              c (cond (and (null? x) (null? y)) 0
                                      (null? x) 1
                                      (null? y) -1
-                                     :else (long (order-cmp x y)))]
+                                     :else (order-cmp x y))]
                          (if (zero? c) (recur (inc i)) c))))]
     (if-not (zero? by-element)
       by-element
@@ -576,7 +576,7 @@
     ;; type-matching: both carriers denote a UTC instant here, and the
     ;; infinity sentinels are the extreme Dates precisely so that they
     ;; order as infinities under instant comparison.
-    (and (mixed-temporal? a b)) (compare (temporal-instant a) (temporal-instant b))
+    (mixed-temporal? a b) (compare (temporal-instant a) (temporal-instant b))
     :else (compare a b)))
 
 (defn array-sort
@@ -833,7 +833,7 @@
         (cond (and (null? x) (null? y)) 0
               (null? x) (if nf? -1 1)
               (null? y) (if nf? 1 -1)
-              :else (let [c (long (order-cmp x y))] (if (:desc? a) (- c) c))))
+              :else (let [c (order-cmp x y)] (if (:desc? a) (- c) c))))
 
       (and (vector? a) (vector? b))
       (loop [a a b b]
@@ -2134,7 +2134,7 @@
   ;; FLOAT8_FITS_IN_INT64 uses an exclusive 2^63 upper bound. Long/MAX_VALUE
   ;; itself rounds to 2^63 as a double, so comparing against (double MAX)
   ;; would incorrectly accept it and Java's narrowing conversion would clamp.
-  (let [two63 (Math/scalb (double 1.0) (int 63))]
+  (let [two63 (Math/scalb 1.0 (int 63))]
     (if (or (Double/isNaN result) (Double/isInfinite result)
             (>= result two63) (< result (- two63)))
       (money-out-of-range)
@@ -3628,7 +3628,7 @@
                          (when (> n Integer/MAX_VALUE)
                            (throw (errors/pg-error :numeric-value-out-of-range
                                                    {:message "number is out of range"})))
-                         (recur (advance j) n true))
+                         (recur (long (advance j)) n true))
                        [j n found])))
           sb (StringBuilder.)
           append (fn [^String s ^long width left?]
@@ -3645,7 +3645,7 @@
           (let [c (.charAt f i)]
             (if (not= c \%)
               (do (.append sb c) (recur (inc i) arg))
-              (let [i (advance i)]
+              (let [i (long (advance i))]
                 (if (= \% (.charAt f i))
                   (do (.append sb \%) (recur (inc i) arg))
                   ;; text_format_parse_format
@@ -3700,7 +3700,7 @@
                            (append (quote-identifier text) width left?)
                            (throw (ex-info "null values cannot be formatted as an SQL identifier"
                                            {:sqlstate "22004"}))))
-                    (recur (inc i) (inc a))))))))))))
+                    (recur (inc (long i)) (inc (long a)))))))))))))
 (defn sql-quote-nullable
   "Like quote_literal, but a NULL becomes the unquoted string NULL."
   [v]
@@ -3784,9 +3784,9 @@
            (.region m from (.length t))
            (loop [c 0] (if (.find m) (recur (inc c)) c))))))))
 
-(defn- ^java.util.regex.Matcher nth-match
+(defn- nth-match
   "The java Matcher positioned on the Nth match at or after `start`, or nil."
-  [s pattern start n flags]
+  ^java.util.regex.Matcher [s pattern start n flags]
   (let [^String t (str s)
         from (max 0 (dec (long (if (sql-null? start) 1 start))))
         n (long (if (sql-null? n) 1 n))]
@@ -4105,7 +4105,7 @@
   ^java.time.LocalDateTime [y mo d h mi sec]
   (let [y (int-arg y) mo (int-arg mo) d (int-arg d)
         h (int-arg h) mi (int-arg mi) sec (float-arg sec)
-        date (valid-ymd y mo d y)]
+        ^java.time.LocalDate date (valid-ymd y mo d y)]
     (when (time-overflows? h mi sec) (time-field-error h mi sec))
     (.plusNanos (.atStartOfDay date) (* 1000 (time-usecs h mi sec)))))
 
@@ -4331,8 +4331,9 @@
    for a timestamp, placed in the zone for a timestamptz (`tz?`)."
   [session-zone tz? b]
   (let [^java.time.ZoneId z (or session-zone java.time.ZoneOffset/UTC)
-        now (.toInstant ^java.util.Date (or (some-> (resolve 'datahike.pg.sql.params/*statement-time*) deref)
-                                            (java.util.Date.)))
+        ^java.util.Date statement-time (or (some-> (resolve 'datahike.pg.sql.params/*statement-time*) deref)
+                                           (java.util.Date.))
+        now (.toInstant statement-time)
         midnight (.atStartOfDay (java.time.LocalDate/ofInstant now z))]
     (if tz?
       (sql-age z (.toOffsetDateTime (.atZone midnight z)) b)
@@ -4383,8 +4384,8 @@
    pg_proc compute it."
   [s1 e1 s2 e2]
   (let [nul? sql-null?
-        gt? #(pos? (long (order-cmp %1 %2)))
-        lt? #(neg? (long (order-cmp %1 %2)))
+        gt? #(pos? (order-cmp %1 %2))
+        lt? #(neg? (order-cmp %1 %2))
         period (fn [s e]
                  (cond
                    (and (nul? s) (nul? e)) nil
@@ -4723,7 +4724,7 @@
                 "millennium"              (quot (+ (.getYear zdt) 999) 1000)
                 (throw (ex-info (str "unit \"" f "\" not recognized")
                                 {:error :invalid-parameter-value
-                                 :message (str "unit \"" f "\" not recognized")})))]
+                                 :message (str "unit \"" f "\" not recognized")})))
           ;; PostgreSQL's scale per field, not the double's own: the
           ;; sub-second fields go through `int64_div_fast_to_numeric`
           ;; with a FIXED scale (timestamp.c) -- 6 for `second` and
@@ -4732,14 +4733,14 @@
           ;; shortest representation instead: `946684800.5` where
           ;; PostgreSQL writes `946684800.500000`, and `500000.0` for a
           ;; whole number of microseconds.
-        (let [scale (case f
-                      ("second" "seconds" "sec" "epoch") 6
-                      "milliseconds" 3
-                      0)]
-          (-> (if (integer? n)
-                (java.math.BigDecimal/valueOf (long n))
-                (java.math.BigDecimal/valueOf (double n)))
-              (.setScale (int scale) java.math.RoundingMode/HALF_UP)))))))
+            scale (case f
+                    ("second" "seconds" "sec" "epoch") 6
+                    "milliseconds" 3
+                    0)]
+        (-> (if (integer? n)
+              (java.math.BigDecimal/valueOf (long n))
+              (java.math.BigDecimal/valueOf (double n)))
+            (.setScale (int scale) java.math.RoundingMode/HALF_UP))))))
 
 (defn sql-substring
   "PostgreSQL's `substring(str, start [, len])` (text_substring in
@@ -6593,8 +6594,8 @@
    "equals_period"          (fn [af at bf bt] (and (= af bf) (= at bt)))
    "contains_period"        (fn [af at bf bt] (and (<= af bf) (>= at bt)))
    "strictly_contains_period" (fn [af at bf bt] (and (< af bf) (> at bt)))
-   "precedes"               (fn [af at bf _bt] (<= at bf))
-   "strictly_precedes"      (fn [af at bf _bt] (< at bf))
+   "precedes"               (fn [_af at bf _bt] (<= at bf))
+   "strictly_precedes"      (fn [_af at bf _bt] (< at bf))
    "immediately_precedes"   (fn [_af at bf _bt] (= at bf))
    "succeeds"               (fn [af _at _bf bt] (>= af bt))
    "strictly_succeeds"      (fn [af _at _bf bt] (> af bt))

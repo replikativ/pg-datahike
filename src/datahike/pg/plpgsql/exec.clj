@@ -74,10 +74,6 @@
   [st]
   (reduce (fn [acc scope] (merge @scope acc)) {} @(:scopes st)))
 
-(defn- lookup [st nm]
-  (let [nm (str/lower-case nm)]
-    (some (fn [scope] (when (contains? @scope nm) [@scope nm])) @(:scopes st))))
-
 (defn- coerce-to-declared
   "A value on its way into a variable, in the variable's declared type.
    PostgreSQL assigns through the type's input function; this is the
@@ -407,9 +403,8 @@
         (assign! st t (when row (aget ^"[Ljava.lang.String;" row i)))))))
 
 (defn- exec-loop!
-  "A loop body, with EXIT / CONTINUE for this label handled. `step`
-   runs one iteration and returns false to stop."
-  [st label step]
+  "Run `step` repeatedly, handling EXIT and CONTINUE for this label."
+  [label step]
   (loop []
     (let [outcome
           (try (step) true
@@ -467,9 +462,9 @@
         (exec-statements! st (or hit (:else s)))
         (throw (ex-info "case not found" {:sqlstate "20000" :error :case-not-found}))))
 
-    :loop (exec-loop! st (:label s) #(exec-statements! st (:body s)))
+    :loop (exec-loop! (:label s) #(exec-statements! st (:body s)))
 
-    :while (exec-loop! st (:label s)
+    :while (exec-loop! (:label s)
                        #(if (truthy? (eval-expr st (:cond s)))
                           (exec-statements! st (:body s))
                           (signal! (->Exited (:label s)))))
@@ -487,7 +482,7 @@
       (push-scope! st [(:var s)])
       (swap! (:types st) assoc (str/lower-case (:var s)) "bigint")
       (try
-        (exec-loop! st (:label s)
+        (exec-loop! (:label s)
                     ;; The counter advances BEFORE the body runs. A
                     ;; CONTINUE leaves the body by throwing, so advancing
                     ;; afterwards meant a CONTINUE never moved the loop
@@ -522,7 +517,7 @@
         (when (= 1 (count vars))
           (swap! (:types st) assoc (str/lower-case (str (first vars) "." c)) t)))
       (try
-        (exec-loop! st (:label s)
+        (exec-loop! (:label s)
                     ;; As above: the cursor advances before the body, so
                     ;; a CONTINUE still moves to the next row.
                     #(if (>= @idx (count rows))
@@ -551,7 +546,7 @@
       (when (nil? arr) nil)
       (push-scope! st (:vars s))
       (try
-        (exec-loop! st (:label s)
+        (exec-loop! (:label s)
                     #(if (>= @idx (count vals))
                        (signal! (->Exited (:label s)))
                        (do (assign! st (first (:vars s)) (nth vals @idx))
@@ -645,30 +640,30 @@
                    (catch clojure.lang.ExceptionInfo e
                      (let [sig (signal-of e)]
                        (if (instance? Returned sig) sig (throw e)))))
-        v (:value returned)]
-    ;; The body may have ASSIGNED to NEW's fields, so the row it means
-    ;; is read back out of the scope rather than taken from the input.
-    ;; The marker may come back as its own STRING: a body that computes
-    ;; the record -- `RETURN coalesce(NEW, OLD)`, the shape PostgreSQL's
-    ;; documentation uses for a one-function-per-event trigger -- runs
-    ;; that through the SQL evaluator, which renders the keyword to
-    ;; text. Both spellings are the same answer.
-    (let [marker (fn [kw] #{(str kw) (subs (str kw) 1)})
-          v (cond ((marker ::new) v) ::new
-                  ((marker ::old) v) ::old
-                  :else v)]
-      (cond
-        (= ::new v) {:row (into {} (map (fn [[c _]]
-                                          [c (get (all-vars st)
-                                                  (str/lower-case (str "new." c)))]))
-                                new)}
-        (= ::old v) {:row old}
-        (nil? v) {:row nil}
-        ;; `RETURN NEW` in a DELETE trigger, or `RETURN OLD` in an INSERT
-        ;; one: the record is unassigned, so this is `RETURN NULL`, which
-        ;; suppresses the row.
-        (= :__null__ v) {:row nil}
-        :else {:row new}))))
+        v (:value returned)
+        ;; The body may have ASSIGNED to NEW's fields, so the row it means
+        ;; is read back out of the scope rather than taken from the input.
+        ;; The marker may come back as its own STRING: a body that computes
+        ;; the record -- `RETURN coalesce(NEW, OLD)`, the shape PostgreSQL's
+        ;; documentation uses for a one-function-per-event trigger -- runs
+        ;; that through the SQL evaluator, which renders the keyword to
+        ;; text. Both spellings are the same answer.
+        marker (fn [kw] #{(str kw) (subs (str kw) 1)})
+        v (cond ((marker ::new) v) ::new
+                ((marker ::old) v) ::old
+                :else v)]
+    (cond
+      (= ::new v) {:row (into {} (map (fn [[c _]]
+                                        [c (get (all-vars st)
+                                                (str/lower-case (str "new." c)))]))
+                              new)}
+      (= ::old v) {:row old}
+      (nil? v) {:row nil}
+      ;; `RETURN NEW` in a DELETE trigger, or `RETURN OLD` in an INSERT
+      ;; one: the record is unassigned, so this is `RETURN NULL`, which
+      ;; suppresses the row.
+      (= :__null__ v) {:row nil}
+      :else {:row new})))
 
 (defn run-body
   "Run a parsed plpgsql body with `args` bound, and return

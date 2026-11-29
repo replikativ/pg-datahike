@@ -57,14 +57,14 @@
 
 (use-fixtures :each branching-fixture)
 
-(defn- ^Connection jdbc
-  ([] (jdbc "demo"))
-  ([db]
+(defn- jdbc
+  (^Connection [] (jdbc "demo"))
+  (^Connection [db]
    (DriverManager/getConnection
     (str "jdbc:postgresql://127.0.0.1:" *port* "/" db
          "?user=x&password=x&sslmode=disable&binaryTransfer=false&preferQueryMode=simple"))))
 
-(defn- ^Connection prepared-jdbc []
+(defn- prepared-jdbc ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port* "/demo"
         "?user=x&password=x&sslmode=disable&binaryTransfer=false"

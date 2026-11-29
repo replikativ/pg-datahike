@@ -42,7 +42,6 @@
             [clojure.string :as str]
             [clojure.edn :as edn]
             [datahike.api :as d]
-            [datahike.array :as dh-array]
             [datahike.datom]
             [datahike.query :as dq]
             [datahike.pg.cache :as pg-cache]
@@ -90,20 +89,16 @@
            [net.sf.jsqlparser.expression
             Alias Function LongValue DoubleValue StringValue NullValue
             BooleanValue Parenthesis SignedExpression CastExpression
-            JsonExpression TimezoneExpression TimeKeyExpression ArrayConstructor JdbcParameter
-            CaseExpression WhenClause RowConstructor
-            NotExpression ExtractExpression TrimFunction ArrayExpression]
-           [net.sf.jsqlparser.expression.operators.arithmetic
-            Modulo BitwiseAnd BitwiseOr BitwiseXor]
+            TimezoneExpression TimeKeyExpression ArrayConstructor JdbcParameter
+            CaseExpression NotExpression ExtractExpression ArrayExpression]
            [net.sf.jsqlparser.expression.operators.relational
             GreaterThan GreaterThanEquals MinorThan MinorThanEquals
-            EqualsTo NotEqualsTo IsNullExpression Between LikeExpression
-            InExpression JsonOperator
+            EqualsTo NotEqualsTo IsNullExpression InExpression
             ParenthesedExpressionList]
            [net.sf.jsqlparser.expression.operators.conditional
             AndExpression OrExpression]
            [net.sf.jsqlparser.expression.operators.arithmetic
-            Addition Subtraction Multiplication Division Concat]
+            Addition Subtraction Multiplication Division Modulo]
            [net.sf.jsqlparser.statement.select
             PlainSelect SelectItem AllColumns AllTableColumns OrderByElement
             GroupByElement Limit Offset Join Select
@@ -190,7 +185,7 @@
       (instance? NullValue e)
       (instance? net.sf.jsqlparser.expression.DateValue e)
       (instance? net.sf.jsqlparser.expression.TimestampValue e)
-      (and (instance? net.sf.jsqlparser.expression.BooleanValue e))))
+      (instance? BooleanValue e)))
 
 (defn- exact-schema-for-grouping?
   "The 42803 check needs to know a column reference really is a column,
@@ -654,52 +649,51 @@
                     (swap! (:left-join-evars ctx) conj ref-var)))
 
                 ref-side
-                (do
                 ;; Always create the ref pattern [?left-eid :ref-attr ?ref-var]
-                  ;; Use ref-eid-var! to get the raw ref entity-id var —
-                  ;; col-var! would return the SQL-projection deref'd PK
-                  ;; for ref-targeted attrs, which is the wrong thing to
-                  ;; rebind a target alias's entity-var to.
-                  (let [ref-var (ctx/ref-eid-var! ctx ref-side)
-                        db-id-alias (second db-id-side)
-                        ;; Capture the LEFT alias's ORIGINAL entity-var
-                        ;; before any potential swap. The post-processor
-                        ;; needs it to drive LEFT iteration from the
-                        ;; LEFT table (the proper LEFT JOIN semantics)
-                        ;; rather than from the right table via get-else.
-                        original-left-evar (ctx/entity-var! ctx db-id-alias)]
-                    ;; INNER joins: unify entity vars for the
-                    ;; optimization "the right-table entity IS the ref
-                    ;; value". OUTER joins (left/right/full): keep the
-                    ;; LEFT alias's own entity-var so the LEFT iteration
-                    ;; can drive the or-join. Without this, an empty-
-                    ;; right-side row gets dropped because the get-else
-                    ;; has no entity to iterate over.
-                    (when-not (#{:left :right :full} jtype)
-                      (swap! (:entity-vars ctx) assoc db-id-alias ref-var))
+                ;; Use ref-eid-var! to get the raw ref entity-id var —
+                ;; col-var! would return the SQL-projection deref'd PK
+                ;; for ref-targeted attrs, which is the wrong thing to
+                ;; rebind a target alias's entity-var to.
+                (let [ref-var (ctx/ref-eid-var! ctx ref-side)
+                      db-id-alias (second db-id-side)
+                      ;; Capture the LEFT alias's ORIGINAL entity-var
+                      ;; before any potential swap. The post-processor
+                      ;; needs it to drive LEFT iteration from the
+                      ;; LEFT table (the proper LEFT JOIN semantics)
+                      ;; rather than from the right table via get-else.
+                      original-left-evar (ctx/entity-var! ctx db-id-alias)]
+                  ;; INNER joins: unify entity vars for the
+                  ;; optimization "the right-table entity IS the ref
+                  ;; value". OUTER joins (left/right/full): keep the
+                  ;; LEFT alias's own entity-var so the LEFT iteration
+                  ;; can drive the or-join. Without this, an empty-
+                  ;; right-side row gets dropped because the get-else
+                  ;; has no entity to iterate over.
+                  (when-not (#{:left :right :full} jtype)
+                    (swap! (:entity-vars ctx) assoc db-id-alias ref-var))
                   ;; For outer joins: also record ref-info for or-join wrapping
-                    (when (#{:left :right :full} jtype)
-                      (reset! ref-info {:ref-var ref-var
-                                        :ref-attr (if (vector? ref-side) (nth ref-side 2) ref-side)
-                                        :right-alias db-id-alias
-                                        ;; See :owner-on-left? above: the
-                                        ;; db_id side is the JOINED table
-                                        ;; when the ref's owner is the one
-                                        ;; we are joining FROM.
-                                        :owner-on-left? (= db-id-alias right-alias)
-                                        :owner-evar (ctx/entity-var! ctx (alias-of ref-side))
-                                        ;; Original LEFT entity-var
-                                        ;; (the one OUR alias points to,
-                                        ;; e.g. ?t_eid for "t"). Used by
-                                        ;; the post-processor to bind the
-                                        ;; LEFT iteration in matched.
-                                        :left-table-evar original-left-evar
-                                        ;; Default-table evar for
-                                        ;; backward compat with code that
-                                        ;; reads :left-evar
-                                        :left-evar (ctx/entity-var! ctx (:default-table ctx))})
+                  (when (#{:left :right :full} jtype)
+                    (reset! ref-info {:ref-var ref-var
+                                      :ref-attr (if (vector? ref-side) (nth ref-side 2) ref-side)
+                                      :right-alias db-id-alias
+                                      ;; See :owner-on-left? above: the
+                                      ;; db_id side is the JOINED table
+                                      ;; when the ref's owner is the one
+                                      ;; we are joining FROM.
+                                      :owner-on-left? (= db-id-alias right-alias)
+                                      :owner-evar (ctx/entity-var! ctx (alias-of ref-side))
+                                      ;; Original LEFT entity-var
+                                      ;; (the one OUR alias points to,
+                                      ;; e.g. ?t_eid for "t"). Used by
+                                      ;; the post-processor to bind the
+                                      ;; LEFT iteration in matched.
+                                      :left-table-evar original-left-evar
+                                      ;; Default-table evar for
+                                      ;; backward compat with code that
+                                      ;; reads :left-evar
+                                      :left-evar (ctx/entity-var! ctx (:default-table ctx))})
                     ;; Record right entity var so ctx/make-columns-optional! skips it
-                      (swap! (:left-join-evars ctx) conj ref-var))))
+                    (swap! (:left-join-evars ctx) conj ref-var)))
 
                 :else
                 ;; No db_id / ref involved — value equality join (ON t1.a = t2.x)
@@ -830,29 +824,29 @@
               (let [preds (binding [expr/*conjunctive-where* true]
                             (expr/translate-predicate ctx expr))]
                 (swap! (:where-clauses ctx) into preds)))))))
-    (let [info @ref-info]
-      ;; A predicate-only outer join previously fell into the ref-join
-      ;; post-processor with nil join variables and emitted a malformed
-      ;; `(or-join [nil ...])`. Refuse that still-unsupported shape before
-      ;; Datahike's rule parser sees it. Equijoins and the separately
-      ;; materialized LATERAL ON TRUE path remain supported.
-      ;;
-      ;; An ON clause with no equality BETWEEN the relations is a NESTED
-      ;; LOOP: every right row is considered for every left row, and the
-      ;; conditions filter. PostgreSQL joins that way whenever it has to
-      ;; -- `ON (b.y > a.y)`, `ON (b.v IS NOT NULL)`, `ON true` -- and
-      ;; most of the ON-clause space has no equality in it, so refusing
-      ;; it refused a large part of the language. The lowering is the
-      ;; equi-join's with the row-existence marker in place of the key
-      ;; pattern: it enumerates the right relation rather than seeking
-      ;; into it.
-      (let [info (if (and (#{:left :right :full} jtype)
-                          (not (:value-join? info))
-                          (nil? (:ref-attr info)))
-                   (assoc info :nested-loop? true :right-alias right-alias
-                          :left-evar (ctx/entity-var! ctx (:default-table ctx)))
-                   info)]
-        {:name name :alias right-alias :join-type jtype :ref-info info}))))
+    (let [info @ref-info
+          ;; A predicate-only outer join previously fell into the ref-join
+          ;; post-processor with nil join variables and emitted a malformed
+          ;; `(or-join [nil ...])`. Refuse that still-unsupported shape before
+          ;; Datahike's rule parser sees it. Equijoins and the separately
+          ;; materialized LATERAL ON TRUE path remain supported.
+          ;;
+          ;; An ON clause with no equality BETWEEN the relations is a NESTED
+          ;; LOOP: every right row is considered for every left row, and the
+          ;; conditions filter. PostgreSQL joins that way whenever it has to
+          ;; -- `ON (b.y > a.y)`, `ON (b.v IS NOT NULL)`, `ON true` -- and
+          ;; most of the ON-clause space has no equality in it, so refusing
+          ;; it refused a large part of the language. The lowering is the
+          ;; equi-join's with the row-existence marker in place of the key
+          ;; pattern: it enumerates the right relation rather than seeking
+          ;; into it.
+          info (if (and (#{:left :right :full} jtype)
+                        (not (:value-join? info))
+                        (nil? (:ref-attr info)))
+                 (assoc info :nested-loop? true :right-alias right-alias
+                        :left-evar (ctx/entity-var! ctx (:default-table ctx)))
+                 info)]
+      {:name name :alias right-alias :join-type jtype :ref-info info})))
 
 (defn select-item-alias
   "The explicit `AS` label of a select item, or nil.
@@ -4581,37 +4575,37 @@
                (and db (instance? net.sf.jsqlparser.statement.select.LateralSubSelect rt)
                     (lateral-subselect->spec rt db schema outer-alias-set lsrf-var-counter @outer-level))
                (let [spec (lateral-subselect->spec rt db schema outer-alias-set
-                                                   lsrf-var-counter @outer-level)]
-                 ;; An OUTER lateral has to preserve the outer row with
-                 ;; NULLs when the inner is empty, and an empty collection
-                 ;; binding DROPS it -- that is the inner-join semantics
-                 ;; this relies on. The producer supplies the missing row
-                 ;; instead: one tuple of NULLs, which is precisely what
-                 ;; LEFT JOIN LATERAL … ON TRUE means. (The or-join
-                 ;; construction the other OUTER joins use cannot be
-                 ;; applied here -- it reached the fn-binding clause and
-                 ;; raised the datalog-internal `Cannot parse rule-vars`.)
-                 ;;
-                 ;; ON TRUE only. With a real condition, a row the
-                 ;; condition rejects still has to survive as NULLs, and a
-                 ;; producer that has already emitted its rows cannot
-                 ;; distinguish that from a match. Refuse rather than
-                 ;; answer wrongly.
-                 (let [outer? (boolean (or (.isLeft j) (.isRight j)
-                                           (.isFull j) (.isOuter j)))]
-                   (when (and outer? (not (trivially-true-on? j)))
-                     (throw (errors/pg-error
-                             :feature-not-supported
-                             {:feature "OUTER JOIN LATERAL (subquery) with a join condition"})))
-                   (when (or (.isRight j) (.isFull j))
-                     (throw (errors/pg-error
-                             :feature-not-supported
-                             {:feature "RIGHT/FULL JOIN LATERAL (subquery)"})))
-                   [(:db spec) (:schema spec)
-                    (assoc aliases (:alias spec) (:name spec))
-                    derived
-                    (conj lsrfs (cond-> (assoc spec :join j)
-                                  outer? (assoc :outer? true)))]))
+                                                   lsrf-var-counter @outer-level)
+                     ;; An OUTER lateral has to preserve the outer row with
+                     ;; NULLs when the inner is empty, and an empty collection
+                     ;; binding DROPS it -- that is the inner-join semantics
+                     ;; this relies on. The producer supplies the missing row
+                     ;; instead: one tuple of NULLs, which is precisely what
+                     ;; LEFT JOIN LATERAL … ON TRUE means. (The or-join
+                     ;; construction the other OUTER joins use cannot be
+                     ;; applied here -- it reached the fn-binding clause and
+                     ;; raised the datalog-internal `Cannot parse rule-vars`.)
+                     ;;
+                     ;; ON TRUE only. With a real condition, a row the
+                     ;; condition rejects still has to survive as NULLs, and a
+                     ;; producer that has already emitted its rows cannot
+                     ;; distinguish that from a match. Refuse rather than
+                     ;; answer wrongly.
+                     outer? (boolean (or (.isLeft j) (.isRight j)
+                                         (.isFull j) (.isOuter j)))]
+                 (when (and outer? (not (trivially-true-on? j)))
+                   (throw (errors/pg-error
+                           :feature-not-supported
+                           {:feature "OUTER JOIN LATERAL (subquery) with a join condition"})))
+                 (when (or (.isRight j) (.isFull j))
+                   (throw (errors/pg-error
+                           :feature-not-supported
+                           {:feature "RIGHT/FULL JOIN LATERAL (subquery)"})))
+                 [(:db spec) (:schema spec)
+                  (assoc aliases (:alias spec) (:name spec))
+                  derived
+                  (conj lsrfs (cond-> (assoc spec :join j)
+                                outer? (assoc :outer? true)))])
 
                (and db (instance? ParenthesedSelect rt))
                (if-let [{spec-db :db spec-schema :schema
@@ -5665,7 +5659,6 @@
                       ordered-set-fn? (contains? #{"percentile_cont"
                                                    "percentile_disc"
                                                    "mode"} fname)
-                      ranking-fns ranking-window-fns
                       ;; JSqlParser's AnalyticType says which of the three
                       ;; shapes this is: OVER (a window function),
                       ;; FILTER_ONLY (`agg(x) FILTER (WHERE …)`), or
@@ -6747,7 +6740,7 @@
                                             (throw (ex-info "ORDER BY on aggregate not in SELECT list"
                                                             {:error :feature-not-supported
                                                              :feature "ORDER BY on aggregate not in SELECT list"
-                                                             :detail (str "ORDER BY on aggregate not in SELECT list is not supported: " (str expr))})))]
+                                                             :detail (str "ORDER BY on aggregate not in SELECT list is not supported: " expr)})))]
                                     [v (if asc? :asc :desc) nulls order-oid]))
                                 order-by)))
 
@@ -6884,7 +6877,7 @@
                 (:value-join? ref-info)
                 ;; VALUE-EQUALITY LEFT JOIN: ON t1.a = t2.x
                 ;; (RIGHT JOINs are rewritten to LEFT at AST level)
-                (let [{:keys [value-keys right-alias left-evar
+                (let [{:keys [value-keys right-alias
                               matched-only-preds]} ref-info
                       ;; EVERY equality of the ON clause, not just one.
                       left-key-vars (mapv :left-key-var value-keys)
@@ -8196,7 +8189,6 @@
     (let [col-data-type (.getColDataType ce)
           type-str (when col-data-type
                      (types/normalize-sql-type-name (str col-data-type)))
-          cast-cat (types/cast-category type-str)
           ;; CAST(<x> AS T[]): JSqlParser exposes the array dim via
           ;; getArrayData (a list, size = ndim) rather than embedding
           ;; `[]` in the type string. We retype an empty / untyped
@@ -8730,9 +8722,10 @@
   "Analyze the target-row scope without evaluating any assignment children."
   [assignments table alias schema db & [{:keys [excluded?]}]]
   (when (some assignment-target/partial-target? assignments)
-    (let [{projections :assignments programs :programs}
+    (let [^String visible-table (or alias table)
+          {projections :assignments programs :programs}
           (assignment-projections assignments
-                                  #(Column. (Table. (or alias table)) (:column %))
+                                  #(Column. (Table. visible-table) ^String (:column %))
                                   schema db {:table table})]
       (binding [params/*assignment-programs* (merge params/*assignment-programs* programs)]
         (let [physical-table (get params/*temp-table-map* table table)
@@ -8742,7 +8735,7 @@
               analysis-schema (if (= physical-table table) schema (:schema db))]
           ((requiring-resolve 'datahike.pg.sql.row-eval/row-oids)
            (mapv :value-expr projections) physical-table analysis-schema db
-           {:alias (or alias table) :excluded? excluded?}))))))
+           {:alias visible-table :excluded? excluded?}))))))
 
 (defn coerce-insert-value
   "Coerce a value to match the schema type for an attribute.
@@ -9121,7 +9114,7 @@
           (java.util.Date/from (.toInstant ^java.time.ZonedDateTime val))
           :else val)))))
 
-(def ^:private dml-scalar-cache
+(def ^:private ^ThreadLocal dml-scalar-cache
   "One InitPlan per uncorrelated scalar subquery of a DML statement,
    keyed by the statement's time: PostgreSQL runs such a subquery once,
    however many rows the statement writes."
@@ -9372,7 +9365,7 @@
    compare\", i.e. the row never conflicts, so an unrecognised
    constraint name would silently turn an upsert into a plain insert
    that then overwrites the existing row."
-  [constraint-name table-name ns schema db]
+  [constraint-name table-name schema db]
   (let [exact-name (unquote-ident constraint-name)
         cname (str/lower-case exact-name)
         descriptor (some #(when (and (= table-name (:table %))
@@ -9417,7 +9410,7 @@
    :db.unique/identity upsert overwrote the row the statement was
    explicitly asking to leave alone. Raising loses the statement;
    silence lost the data."
-  [conflict-target table-name ns schema db]
+  [conflict-target table-name schema db]
   (when conflict-target
     (let [^net.sf.jsqlparser.statement.insert.InsertConflictTarget ct conflict-target
           idx-cols (.getIndexColumnNames ct)
@@ -9462,7 +9455,7 @@
           attrs)
 
         cname
-        (or (constraint-name->conflict-cols cname table-name ns schema db)
+        (or (constraint-name->conflict-cols cname table-name schema db)
             (throw (ex-info (str "constraint \"" (unquote-ident cname)
                                  "\" for table \"" table-name "\" does not exist")
                             {:error :undefined-object :sqlstate "42704"})))
@@ -9487,7 +9480,7 @@
    can be lowered pairwise. A row-subquery has multiple targets but one value
    expression; reject that explicitly instead of applying only its first pair."
   [^net.sf.jsqlparser.statement.insert.InsertConflictAction conflict-action
-   table-name ns schema db]
+   table-name schema db]
   (let [identities (sequence/identity-columns db (get params/*temp-table-map* table-name table-name))
         assignments
         (mapv
@@ -9606,38 +9599,38 @@
   (let [do-nothing? (= (.getConflictActionType conflict-action)
                        net.sf.jsqlparser.statement.insert.ConflictActionType/DO_NOTHING)
         conflict-cols (resolve-conflict-target
-                       conflict-target table-name ns schema db)
+                       conflict-target table-name schema db)
         update-where (.getWhereExpression conflict-action)
         update-assignments (when-not do-nothing?
                              (conflict-update-assignments
-                              conflict-action table-name ns schema db))
+                              conflict-action table-name schema db))
         _ (validate-partial-assignment-types! update-assignments table-name target-alias
-                                              schema db {:excluded? true})]
-    (let [plan {:table-name table-name
-                :ns ns
-                :schema schema
-                :target-alias target-alias
-                :parse-fn params/*parse-sql*
-                :do-nothing? do-nothing?
-                :conflict-cols conflict-cols
-                :update-where update-where
-                :update-assignments update-assignments
-                :set-params (conflict-set-params update-assignments update-where)}
-          physical-table (get params/*temp-table-map* table-name table-name)]
-      (if (= physical-table table-name)
-        plan
+                                              schema db {:excluded? true})
+        plan {:table-name table-name
+              :ns ns
+              :schema schema
+              :target-alias target-alias
+              :parse-fn params/*parse-sql*
+              :do-nothing? do-nothing?
+              :conflict-cols conflict-cols
+              :update-where update-where
+              :update-assignments update-assignments
+              :set-params (conflict-set-params update-assignments update-where)}
+        physical-table (get params/*temp-table-map* table-name table-name)]
+    (if (= physical-table table-name)
+      plan
         ;; Runtime functions close over this plan before the server rewrites
         ;; structural parse fields. Bind their storage identities now, while
         ;; keeping SQL column ASTs and their visible relation alias intact.
-        (let [physical-attr #(if (= table-name (namespace %))
-                               (keyword physical-table (name %)) %)]
-          (assoc plan :runtime-plan
-                 (assoc plan :table-name physical-table :ns physical-table
-                        :schema (:schema db)
-                        :target-alias (or target-alias table-name)
-                        :conflict-cols (when conflict-cols (mapv physical-attr conflict-cols))
-                        :update-assignments
-                        (mapv #(update % :attr physical-attr) update-assignments))))))))
+      (let [physical-attr #(if (= table-name (namespace %))
+                             (keyword physical-table (name %)) %)]
+        (assoc plan :runtime-plan
+               (assoc plan :table-name physical-table :ns physical-table
+                      :schema (:schema db)
+                      :target-alias (or target-alias table-name)
+                      :conflict-cols (when conflict-cols (mapv physical-attr conflict-cols))
+                      :update-assignments
+                      (mapv #(update % :attr physical-attr) update-assignments)))))))
 
 (defn- conflict-unique-specs [txdb table-name]
   (let [schema (:schema txdb)
@@ -9664,9 +9657,6 @@
          (reduce (fn [out spec] (assoc out (:cols spec) spec)) {})
          vals
          vec)))
-
-(defn- targetless-conflict-arbiters [txdb table-name]
-  (mapv :cols (conflict-unique-specs txdb table-name)))
 
 (defn- arbiter-entry [attrs cols]
   (let [values (mapv #(get attrs %) cols)]
@@ -9715,10 +9705,11 @@
                      asts ns schema txdb {:alias target-alias :excluded? true}))
         where-project (when update-where (projector [update-where]))
         set-projection (delay
-                         (let [{:keys [assignments programs]}
+                         (let [^String visible-table (or target-alias table-name)
+                               {:keys [assignments programs]}
                                (assignment-projections
                                 update-assignments
-                                #(Column. (Table. (or target-alias table-name)) (:column %))
+                                #(Column. (Table. visible-table) ^String (:column %))
                                 schema txdb {:table table-name})]
                            {:assignments assignments :programs programs
                             :project (projector (mapv :value-expr assignments))}))]
@@ -10899,28 +10890,28 @@
                             {:error :duplicate-alias :sqlstate "42712" :table dup})))
         _ (reject-hidden-target-name! delete raw-table alias-name from-names)
         ns table-name
-        where-expr (.getWhere delete)]
-    (let [returning (.getReturningClause delete)]
-      (cond-> {:type :delete
-               :table table-name
-               :alias alias-name
-               :ns ns
-               :where-expr where-expr}
-        (not= storage raw-table)
-        (assoc :logical-target raw-table)
-        (.getSchemaName ^Table table)
-        (assoc :target-schema (unquote-ident (.getSchemaName ^Table table)))
-        (seq using)
-        (assoc :from-sql (str/join ", " (map str using))
-               :from-aliases from-names
-               :with-sql (write-with-sql (.getWithItemsList delete))
-               :declared-param-oids params/*declared-param-oids*)
-        (and (empty? using) (not returning)
-             (target-delete-expression? where-expr raw-table alias-name))
-        (assoc :catalog-dependency-shape :target-delete-v1
-               :catalog-target-name raw-table)
-        returning
-        (assoc :returning (extract-returning returning))))))
+        where-expr (.getWhere delete)
+        returning (.getReturningClause delete)]
+    (cond-> {:type :delete
+             :table table-name
+             :alias alias-name
+             :ns ns
+             :where-expr where-expr}
+      (not= storage raw-table)
+      (assoc :logical-target raw-table)
+      (.getSchemaName ^Table table)
+      (assoc :target-schema (unquote-ident (.getSchemaName ^Table table)))
+      (seq using)
+      (assoc :from-sql (str/join ", " (map str using))
+             :from-aliases from-names
+             :with-sql (write-with-sql (.getWithItemsList delete))
+             :declared-param-oids params/*declared-param-oids*)
+      (and (empty? using) (not returning)
+           (target-delete-expression? where-expr raw-table alias-name))
+      (assoc :catalog-dependency-shape :target-delete-v1
+             :catalog-target-name raw-table)
+      returning
+      (assoc :returning (extract-returning returning)))))
 
 (declare translate-recursive-cte)
 
@@ -10977,7 +10968,7 @@
   (when (= 1 (count exprs))
     (let [sel (when (instance? ParenthesedSelect (first exprs))
                 (.getSelect ^ParenthesedSelect (first exprs)))
-          ps (when (instance? PlainSelect sel) sel)
+          ^PlainSelect ps (when (instance? PlainSelect sel) sel)
           items (some-> ps .getSelectItems vec)]
       (when (= (count cols) (count items))
         (mapv (fn [item]
@@ -11217,74 +11208,74 @@
                         [evar (apply list rule-name
                                      (for [col col-names]
                                        (or (get col-bindings col)
-                                           (symbol (str "?_cte_unused_" col)))))]))]
-            ;; Replace CTE patterns; collect rule calls separately so they
-            ;; can be placed AFTER data patterns (Datalog rule evaluation
-            ;; requires inputs to be bound before recursive calls).
-            (let [rule-calls (atom [])
-                  rule-call-set (atom #{})
-                  add-rule-call! (fn [rc]
-                                   (when (and rc (not (@rule-call-set rc)))
-                                     (swap! rule-call-set conj rc)
-                                     (swap! rule-calls conj rc)))
-                  non-cte-clauses
-                  (vec
-                   (keep (fn [c]
-                           (cond
-                              ;; Plain CTE data pattern → register rule call, drop pattern
-                             (and (vector? c) (= 3 (count c))
-                                  (keyword? (second c))
-                                  (= cte-ns (namespace (second c))))
-                             (do (add-rule-call! (get evar->rule-call (first c))) nil)
-                              ;; CTE get-else clause → register rule call, drop pattern
-                             (and (vector? c) (= 2 (count c))
-                                  (seq? (first c))
-                                  (= 'get-else (ffirst c))
-                                  (let [[_ _ _ attr _] (first c)]
-                                    (and (keyword? attr) (= cte-ns (namespace attr)))))
-                             (do (add-rule-call! (get evar->rule-call (nth (vec (first c)) 2))) nil)
-                              ;; Drop row-marker for CTE entity vars
-                             (and (vector? c) (= 3 (count c))
-                                  (contains? cte-evars (first c)))
-                             nil
-                             :else c))
-                         where-clauses))
-                  ;; Split non-cte clauses: data patterns first, then function bindings.
-                  ;; This ensures the recursive call has its inputs bound before being called.
-                  data-patterns (filterv (fn [c]
-                                           (and (vector? c) (= 3 (count c))
-                                                (keyword? (second c))))
-                                         non-cte-clauses)
-                  other-clauses (filterv (fn [c]
-                                           (not (and (vector? c) (= 3 (count c))
-                                                     (keyword? (second c)))))
-                                         non-cte-clauses)]
-              ;; Order: data patterns → rule calls → other clauses (preds, fn bindings)
-              (vec (concat data-patterns @rule-calls other-clauses)))))]
-    ;; Rename the SELECT find-vars to the rule head's output vars and
-    ;; drop row-marker anchors. The rest of the body — including
-    ;; `[(get-else $ ?e :ns/col :__null__) ?v]` clauses and
-    ;; `[(= ?v :__null__)]` NULL checks — passes through unchanged.
-    ;; Datahike's planner (post PR #826) recognises get-else in rule
-    ;; bodies the same way it does at top level (LOptionalScan), so the
-    ;; `?e` entity var is bound via the synthetic attribute scan.
-    ;;
-    ;; Row-marker patterns `[?e :ns/db-row-exists true]` come from
-    ;; translate-select's entity-anchor injection. CTE-namespace markers
-    ;; have already been swapped to rule calls upstream in
-    ;; `rewritten-clauses`; real-table markers are dropped here because
-    ;; the get-else clauses bind the entity var via LOptionalScan,
-    ;; making the marker an extra unused scan.
-    (let [renamed-clauses (mapv rename-form rewritten-clauses)
-          marker-free-clauses (filterv (fn [c]
+                                           (symbol (str "?_cte_unused_" col)))))]))
+                ;; Replace CTE patterns; collect rule calls separately so they
+                ;; can be placed AFTER data patterns (Datalog rule evaluation
+                ;; requires inputs to be bound before recursive calls).
+                rule-calls (atom [])
+                rule-call-set (atom #{})
+                add-rule-call! (fn [rc]
+                                 (when (and rc (not (@rule-call-set rc)))
+                                   (swap! rule-call-set conj rc)
+                                   (swap! rule-calls conj rc)))
+                non-cte-clauses
+                (vec
+                 (keep (fn [c]
+                         (cond
+                           ;; Plain CTE data pattern → register rule call, drop pattern
+                           (and (vector? c) (= 3 (count c))
+                                (keyword? (second c))
+                                (= cte-ns (namespace (second c))))
+                           (do (add-rule-call! (get evar->rule-call (first c))) nil)
+                           ;; CTE get-else clause → register rule call, drop pattern
+                           (and (vector? c) (= 2 (count c))
+                                (seq? (first c))
+                                (= 'get-else (ffirst c))
+                                (let [[_ _ _ attr _] (first c)]
+                                  (and (keyword? attr) (= cte-ns (namespace attr)))))
+                           (do (add-rule-call! (get evar->rule-call (nth (vec (first c)) 2))) nil)
+                           ;; Drop row-marker for CTE entity vars
+                           (and (vector? c) (= 3 (count c))
+                                (contains? cte-evars (first c)))
+                           nil
+                           :else c))
+                       where-clauses))
+                ;; Split non-cte clauses: data patterns first, then function bindings.
+                ;; This ensures the recursive call has its inputs bound before being called.
+                data-patterns (filterv (fn [c]
+                                         (and (vector? c) (= 3 (count c))
+                                              (keyword? (second c))))
+                                       non-cte-clauses)
+                other-clauses (filterv (fn [c]
                                          (not (and (vector? c) (= 3 (count c))
-                                                   (keyword? (second c))
-                                                   (= "db-row-exists" (name (second c))))))
-                                       renamed-clauses)
-          final-clauses (into (vec marker-free-clauses) bind-clauses)]
-      {:clauses final-clauses
-       :in-params in-params
-       :in-args in-args})))
+                                                   (keyword? (second c)))))
+                                       non-cte-clauses)]
+            ;; Order: data patterns → rule calls → other clauses (preds, fn bindings)
+            (vec (concat data-patterns @rule-calls other-clauses))))
+        ;; Rename the SELECT find-vars to the rule head's output vars and
+        ;; drop row-marker anchors. The rest of the body — including
+        ;; `[(get-else $ ?e :ns/col :__null__) ?v]` clauses and
+        ;; `[(= ?v :__null__)]` NULL checks — passes through unchanged.
+        ;; Datahike's planner (post PR #826) recognises get-else in rule
+        ;; bodies the same way it does at top level (LOptionalScan), so the
+        ;; `?e` entity var is bound via the synthetic attribute scan.
+        ;;
+        ;; Row-marker patterns `[?e :ns/db-row-exists true]` come from
+        ;; translate-select's entity-anchor injection. CTE-namespace markers
+        ;; have already been swapped to rule calls upstream in
+        ;; `rewritten-clauses`; real-table markers are dropped here because
+        ;; the get-else clauses bind the entity var via LOptionalScan,
+        ;; making the marker an extra unused scan.
+        renamed-clauses (mapv rename-form rewritten-clauses)
+        marker-free-clauses (filterv (fn [c]
+                                       (not (and (vector? c) (= 3 (count c))
+                                                 (keyword? (second c))
+                                                 (= "db-row-exists" (name (second c))))))
+                                     renamed-clauses)
+        final-clauses (into (vec marker-free-clauses) bind-clauses)]
+    {:clauses final-clauses
+     :in-params in-params
+     :in-args in-args}))
 
 (defn- select-references-relation?
   "Whether a SELECT-shaped node contains a FROM/JOIN reference to relation.

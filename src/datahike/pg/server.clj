@@ -6,7 +6,8 @@
    translates them to Datahike Datalog queries.
 
    Usage:
-     (require '[datahike.api :as d])
+     (require '[datahike.api :as d]
+            [datahike.query :as dq])
      (require '[datahike.pg.server :as pg])
 
      (def conn (d/connect cfg))
@@ -18,6 +19,7 @@
             [clojure.set]
             [clojure.walk :as walk]
             [datahike.api :as d]
+            [datahike.query :as dq]
             [datahike.core :as dc]
             [datahike.db.interface :as dbi]
             [datahike.db.utils :as dbu]
@@ -383,11 +385,6 @@
 ;; HAVING post-filter
 ;; ============================================================================
 
-(def ^:private row-bindings
-  "In stmt now: a derived table must apply its own HAVING with the same
-   bindings the top level uses."
-  stmt/row-bindings)
-
 (def ^:private apply-having stmt/apply-having)
 
 (defn- limit-pushable?
@@ -577,42 +574,42 @@
                            (d/q '{:find [?ident ?pt]
                                   :where [[?e :db/ident ?ident]
                                           [?e :pg/type ?pt]]}
-                                db)))]
-    (let [;; Promote cardinality-many props to array OIDs — matches what
+                                db)))
+    ;; Promote cardinality-many props to array OIDs — matches what
           ;; col-var! emits for `:db.cardinality/many :db.type/ref`
           ;; columns (PgArray of target PKs). Without this, describe-
           ;; Result reports int8 for what's actually int8[], and pgjdbc
           ;; calls .toLong on the PgArray.
-          oid-for-props (fn [props]
-                          (let [base (pgs/oid-for-valuetype (:db/valueType props))]
-                            (if (= :db.cardinality/many (:db/cardinality props))
-                              (get types/element-oid->array-oid
-                                   base
-                                   types/oid-text-array)
-                              base)))]
-      (int-array
-       (map-indexed
-        (fn [i _alias]
-          (let [fvar (when (< i (count find-vars)) (nth find-vars i))
-                attr (when (symbol? fvar) (get var->attr fvar))
-                props (when attr (get schema attr))]
-            (if props
-              (if-let [pgtype (and pgtype-map (get pgtype-map attr))]
-                (case pgtype
-                  "jsonb" types/oid-jsonb
-                  "json"  types/oid-json
+        oid-for-props (fn [props]
+                        (let [base (pgs/oid-for-valuetype (:db/valueType props))]
+                          (if (= :db.cardinality/many (:db/cardinality props))
+                            (get types/element-oid->array-oid
+                                 base
+                                 types/oid-text-array)
+                            base)))]
+    (int-array
+     (map-indexed
+      (fn [i _alias]
+        (let [fvar (when (< i (count find-vars)) (nth find-vars i))
+              attr (when (symbol? fvar) (get var->attr fvar))
+              props (when attr (get schema attr))]
+          (if props
+            (if-let [pgtype (and pgtype-map (get pgtype-map attr))]
+              (case pgtype
+                "jsonb" types/oid-jsonb
+                "json"  types/oid-json
                   ;; Native PG array column: `:pg/type "_T"` resolves
                   ;; via pg-name->oid to the corresponding array OID
                   ;; (`_int4` → 1007 etc.). Fall back to the storage
                   ;; type's OID when not in the array registry.
-                  (or (get types/pg-name->oid pgtype)
-                      (oid-for-props props)))
-                (oid-for-props props))
+                (or (get types/pg-name->oid pgtype)
+                    (oid-for-props props)))
+              (oid-for-props props))
               ;; An output alias is not a relation-qualified column identity.
               ;; Guessing by `(name attr)` could silently borrow an unrelated
               ;; table's OID when schemas contain repeated names such as `id`.
-              -1)))
-        find-aliases)))))
+            -1)))
+      find-aliases))))
 
 (defn- select-output-shape
   "The visible output [aliases oids] of one SELECT plan, as Execute streams
@@ -847,7 +844,7 @@
               (recur (next remaining) (dec depth) start result)
 
               (and (= "," text) (zero? depth))
-              (recur (next remaining) depth (:end token)
+              (recur (next remaining) depth (long (:end token))
                      (conj result (str/trim (subs args-str start (:pos token)))))
 
               :else (recur (next remaining) depth start result)))
@@ -896,25 +893,25 @@
                       (.onMalformedInput java.nio.charset.CodingErrorAction/REPORT)
                       (.onUnmappableCharacter java.nio.charset.CodingErrorAction/REPORT))
           input (java.nio.ByteBuffer/wrap input-bytes)
-          output (java.nio.CharBuffer/allocate (max 1 (alength input-bytes)))]
-      (let [result (.decode decoder input output end-of-input?)
-            flush-result (when (and end-of-input? (not (.isError result)))
-                           (.flush decoder output))
-            coding-error? (or (.isError result)
-                              (and flush-result (.isError flush-result)))
-            _ (.flip output)
-            decoded (.toString output)
-            nul-at (.indexOf decoded (int \u0000))
-            error (when (or coding-error? (not= -1 nul-at))
-                    (ex-info "invalid byte sequence for encoding UTF8"
-                             {:error :character-not-in-repertoire
-                              :sqlstate "22021"}))
-            valid-prefix (if (= -1 nul-at) decoded (subs decoded 0 nul-at))
-            remaining (if coding-error? 0 (.remaining input))
-            next-tail (byte-array remaining)]
-        (when (pos? remaining)
-          (.get input next-tail))
-        [valid-prefix next-tail error]))))
+          output (java.nio.CharBuffer/allocate (max 1 (alength input-bytes)))
+          result (.decode decoder input output end-of-input?)
+          flush-result (when (and end-of-input? (not (.isError result)))
+                         (.flush decoder output))
+          coding-error? (or (.isError result)
+                            (and flush-result (.isError flush-result)))
+          _ (.flip output)
+          decoded (.toString output)
+          nul-at (.indexOf decoded (int \u0000))
+          error (when (or coding-error? (not= -1 nul-at))
+                  (ex-info "invalid byte sequence for encoding UTF8"
+                           {:error :character-not-in-repertoire
+                            :sqlstate "22021"}))
+          valid-prefix (if (= -1 nul-at) decoded (subs decoded 0 nul-at))
+          remaining (if coding-error? 0 (.remaining input))
+          next-tail (byte-array remaining)]
+      (when (pos? remaining)
+        (.get input next-tail))
+      [valid-prefix next-tail error])))
 
 (defn- check-copy-interrupt!
   [{:keys [cancel deadline-nanos]}]
@@ -1023,65 +1020,6 @@
                 (.setOffset sel nil))
               (.toString sel))))))
     (catch Exception _ nil)))
-
-(defn- tx-buffer-attrs
-  "Return the set of attribute keywords this tx-buffer will write.
-   Handles both map-form entities ({:db/id _ :ns/col val}) and
-   vector-form ops ([:db/add e a v], [:db/retract e a v],
-   [:db.fn/retractEntity e], [:db.fn/cas e a old new]).
-
-   Used by COMMIT's conflict check: if none of these attributes were
-   also touched by a concurrent committer, our writes can't conflict."
-  [buf]
-  (into #{}
-        (mapcat (fn [item]
-                  (cond
-                    (map? item)
-                    (keep #(when (and (keyword? %)
-                                      (not= :db/id %)
-                                      (not= % (keyword (namespace %) "db-row-exists")))
-                             %)
-                          (keys item))
-
-                    (vector? item)
-                    (let [op (first item)]
-                      (case op
-                        (:db/add :db/retract)
-                        [(nth item 2 nil)]
-                        :db.fn/cas
-                        [(nth item 2 nil)]
-                        :db.fn/retractEntity
-                        ;; Entity retraction touches all attrs of the
-                        ;; target — we don't know which without a db
-                        ;; lookup. Conservative: treat as wildcard by
-                        ;; returning nil; the caller falls back to the
-                        ;; pessimistic "any concurrent write conflicts"
-                        ;; check when it sees nil in the set.
-                        [::wildcard]
-                        nil))
-
-                    :else nil)))
-        buf))
-
-(defn- concurrent-write-attrs
-  "Query the real DB for attributes written after `begin-tx`. Returns
-   a set of attribute keywords, or ::any if the query fails (caller
-   falls back to the pessimistic 'any concurrent write conflicts'
-   signal).
-
-   Datahike datoms store the attribute as the ident keyword directly
-   (not an entity id), so `?a` is already the keyword we want."
-  [db begin-tx]
-  (try
-    (let [q-fn d/q]
-      (into #{}
-            (map first)
-            (q-fn '{:find [?a]
-                    :in [$ ?begin]
-                    :where [[?e ?a ?v ?tx]
-                            [(> ?tx ?begin)]]}
-                  db begin-tx)))
-    (catch Exception _ ::any)))
 
 (defn- tx-buffer-eas
   "Return the set of [eid attr] pairs this tx-buffer writes, [eid ::all]
@@ -1310,13 +1248,13 @@
         r))))
 
 (def ^:private fold-scalar-ins-var
-  ;; datahike.query/*fold-scalar-ins* when the running datahike has it;
+  ;; dq/*fold-scalar-ins* when the running datahike has it;
   ;; nil on older datahike (the fast path simply doesn't apply).
-  (resolve 'datahike.query/*fold-scalar-ins*))
+  (resolve 'dq/*fold-scalar-ins*))
 
 (def ^:private disable-planner-var
-  ;; datahike.query/*disable-planner* — relational-engine fallback seam.
-  (resolve 'datahike.query/*disable-planner*))
+  ;; dq/*disable-planner* — relational-engine fallback seam.
+  (resolve 'dq/*disable-planner*))
 
 (def ^:private prepared-execution-var
   ;; datahike.query.execute/*prepared-execution* when the running datahike
@@ -1327,12 +1265,12 @@
        (catch Throwable _ nil)))
 
 (def ^:private result-cache-min-weight-var
-  ;; datahike.query/*result-cache-min-weight* when available: for
+  ;; dq/*result-cache-min-weight* when available: for
   ;; parameterized statements, inserting a tiny result into the result
   ;; cache costs more (~200us of key/swap/LRU bookkeeping) than
   ;; recomputing it with warm plan caches, so skip caching results
   ;; under 4 tuples on these paths. Larger results still cache.
-  (resolve 'datahike.query/*result-cache-min-weight*))
+  (resolve 'dq/*result-cache-min-weight*))
 
 (defn- params-in-scoped-clauses?
   "True when a translated :where contains a scalar input var inside an or /
@@ -1527,15 +1465,15 @@
             datoms
             (throw (ex-info "could not serialize speculative RETURNING write"
                             {:error :serialization-failure
-                             :detail "database advanced while RETURNING was evaluated"}))))]
-    (let [report (d/transact
-                  conn (guard-catalog-tx
-                        [[:db.fn/call guarded-expand expected-max-tx expanded]]))
-          db-after (:db-after report)
-          eas (tx-buffer-eas expanded db-before)]
-      (record-commit-writes! (db-ring-key db-after)
-                             (:max-tx (:db-before report)) (:max-tx db-after) eas)
-      report)))
+                             :detail "database advanced while RETURNING was evaluated"}))))
+        report (d/transact
+                conn (guard-catalog-tx
+                      [[:db.fn/call guarded-expand expected-max-tx expanded]]))
+        db-after (:db-after report)
+        eas (tx-buffer-eas expanded db-before)]
+    (record-commit-writes! (db-ring-key db-after)
+                           (:max-tx (:db-before report)) (:max-tx db-after) eas)
+    report))
 
 (defn- eas-overlap?
   "Row-level overlap incl. [e ::all] entity-retraction wildcards on
@@ -1700,30 +1638,8 @@
 ;; string-matching handlers. This supports WHERE, JOIN, and projection
 ;; on catalog tables properly.
 
-(defn- handle-version []
-  (PgWireServer$QueryResult.
-   (into-array String ["version"])
-   (int-array [PgWireServer/OID_TEXT])
-   (into-array (Class/forName "[Ljava.lang.String;")
-               [(into-array String [(str "PostgreSQL " PgWireServer/SERVER_VERSION
-                                         " (Datahike PgWire compatibility layer)")])])
-   "SELECT 1"))
-
 (defn- effective-search-path [session-state]
   (or (:search-path @session-state) ["$user" "public"]))
-
-(defn- handle-current-database
-  "Return the connection's own database name. In the single-handler
-   case the handler was created without a registry and `db-name` is the
-   legacy placeholder; with a registry (`start-server {name → conn}`),
-   it is the looked-up name from the StartupMessage `database` param."
-  [db-name]
-  (PgWireServer$QueryResult.
-   (into-array String ["current_database"])
-   (int-array [types/oid-name])
-   (into-array (Class/forName "[Ljava.lang.String;")
-               [(into-array String [(or db-name "datahike")])])
-   "SELECT 1"))
 
 ;; ============================================================================
 ;; DML execution
@@ -2365,7 +2281,7 @@
 
 (defn- cached-row-constraint-metadata [db table-name]
   (schema-cached db [::row-constraint-metadata table-name]
-                 #(binding [datahike.query/*query-result-cache?* false
+                 #(binding [dq/*query-result-cache?* false
                             pgs/*catalog-tx-cache* nil]
                     (row-constraints/constraint-metadata db table-name))))
 
@@ -2879,7 +2795,7 @@
   "A trigger's `WHEN (…)`, evaluated with NEW and OLD in scope. A
    trigger whose condition is false is not fired at all -- its body
    never runs, so a side effect in it does not happen."
-  [handler t table-name new old]
+  [handler t new old]
   (if-not (:when t)
     true
     (let [ast (pl-parse/parse-body
@@ -2920,7 +2836,7 @@
                            "\"max_stack_depth\" (currently 2048kB), after "
                            "ensuring the platform's stack depth limit is "
                            "adequate.")})))
-     (if-not (when-condition-holds? handler t table-name new old)
+     (if-not (when-condition-holds? handler t new old)
        {:row new}
        (pl-exec/run-trigger handler (trigger-ast db t)
                             {:new new :old old
@@ -3036,7 +2952,7 @@
      (let [handler (trigger-handler! table-name)
            rows (delay (if (fn? rows) (rows) rows))]
        (doseq [t triggers]
-         (when (when-condition-holds? handler t table-name nil nil)
+         (when (when-condition-holds? handler t nil nil)
            (pl-exec/run-trigger handler (trigger-ast db t)
                                 {:tg (tg-vars db t table-name event) :types {}
                                  :transitions (trigger-transitions
@@ -3770,10 +3686,11 @@
                           (when (str/starts-with? table temp-table-prefix)
                             (second (re-matches #"[^_]*_(.*)"
                                                 (subs table (count temp-table-prefix))))))
+              ^String qualifier (or visible table)
               projections (stmt/assignment-projections
                            assignments
                            (fn [{:keys [column]}]
-                             (Column. (Table. ^String (or visible table)) ^String column))
+                             (Column. (Table. qualifier) ^String column))
                            schema db {:table table})
               assignments (:assignments projections)
               identities (sequence/identity-columns db table)
@@ -5149,13 +5066,6 @@
                        [?index :db/ident ?ident]]}
              db)))
 
-(defn- ensure-pg-schema!
-  "Publish schema installation and all legacy catalog migration atomically.
-   This migration primitive alone does not establish constraint admission."
-  [conn]
-  (when (seq (prepare-pg-schema-tx (d/db conn)))
-    (transact-recorded! conn [[:db.fn/call prepare-pg-schema-tx]])))
-
 (defn- table-exists?
   "Resolve a live SQL table, with a row-marker fallback for older stores."
   [db table-name]
@@ -6485,14 +6395,6 @@
 ;; be named, documented, and individually debuggable.
 ;; ============================================================================
 
-(defn- void-result [col-name]
-  (PgWireServer$QueryResult.
-   (into-array String [col-name])
-   (int-array [2278])  ; OID_VOID
-   (into-array (Class/forName "[Ljava.lang.String;")
-               [(into-array String [""])])
-   "SELECT 1"))
-
 (defn- single-row-result
   "Helper: one column, one row, one value of the given OID."
   [col-name ^long oid ^String value]
@@ -6525,8 +6427,6 @@
 ;; NoData is the protocol-legal response for a row-less command.
 ;;
 ;; OID 2278 is PG's `void` OID — functions like pg_advisory_lock return void.
-
-(def ^:private OID_VOID 2278)
 
 (defn- show-metadata
   "SHOW has a per-setting shape: `SHOW tables` returns 3 columns, every
@@ -7001,7 +6901,7 @@
               ;; At least what is still missing, and at least twice what
               ;; the underlying query has already produced.
               missing (if (neg? upto) 0 (- upto start))
-              chunk (max missing (max 1 (* 2 start)))
+              chunk (max missing 1 (* 2 start))
               paged (rewrite-cursor-page (:sql rec) start chunk)
               page-parsed (.parse ^PgWireServer$QueryHandler handler
                                   (or paged (:sql rec))
@@ -7384,25 +7284,24 @@
           (let [buf (:tx-buffer ts)]
             (if (empty? buf)
               (swap! tx-state assoc :speculative-db base :begin-max-tx cur)
-              (do
-                (let [our-eas (tx-buffer-eas buf base)
-                      their (ring-write-eas-graced (db-ring-key base) begin cur)
-                      conflict? (cond
-                                  (= ::gap their) true
-                                  (= ::sequence-only their)
-                                  (writes-committed-sequence? base buf)
-                                  (= ::opaque our-eas) true
-                                  :else (eas-overlap? our-eas their))]
-                  (when conflict?
-                    (throw (ex-info "could not serialize access due to concurrent update"
-                                    {:error :serialization-failure
-                                     :detail (str "rebase base=" begin ", current=" cur)})))
-                  (let [guarded (with-retraction-overlap-guard buf base their)
-                        rep (dc/with base guarded nil (:tx-options ts))]
-                    (unique-constraints/validate-report! rep)
-                    (swap! tx-state assoc
-                           :speculative-db (:db-after rep)
-                           :begin-max-tx cur
+              (let [our-eas (tx-buffer-eas buf base)
+                    their (ring-write-eas-graced (db-ring-key base) begin cur)
+                    conflict? (cond
+                                (= ::gap their) true
+                                (= ::sequence-only their)
+                                (writes-committed-sequence? base buf)
+                                (= ::opaque our-eas) true
+                                :else (eas-overlap? our-eas their))]
+                (when conflict?
+                  (throw (ex-info "could not serialize access due to concurrent update"
+                                  {:error :serialization-failure
+                                   :detail (str "rebase base=" begin ", current=" cur)})))
+                (let [guarded (with-retraction-overlap-guard buf base their)
+                      rep (dc/with base guarded nil (:tx-options ts))]
+                  (unique-constraints/validate-report! rep)
+                  (swap! tx-state assoc
+                         :speculative-db (:db-after rep)
+                         :begin-max-tx cur
                            ;; The replay assigns FRESH speculative eids to
                            ;; this transaction's inserted rows, so the
                            ;; eid→tempid map the later statements resolve
@@ -7413,10 +7312,10 @@
                            ;; INSERT-then-UPDATE in one transaction abort
                            ;; with 40001 as soon as ANY other session
                            ;; committed, in any table.
-                           :eid->tempid
-                           (into {} (keep (fn [[tid eid]]
-                                            (when (string? tid) [eid tid])))
-                                 (:tempids rep)))))))))))))
+                         :eid->tempid
+                         (into {} (keep (fn [[tid eid]]
+                                          (when (string? tid) [eid tid])))
+                               (:tempids rep))))))))))))
 
 (defn- unsafe-enum-marker-op?
   [op]
@@ -7787,14 +7686,6 @@
     (single-row-result "txid_current"
                        PgWireServer/OID_INT8
                        (str (or tx-id 0)))))
-
-(defn- handle-now [_ctx _parsed]
-  (single-row-result "now"
-                     types/oid-timestamptz
-                     (types/->pg-text (params/transaction-time) types/oid-timestamptz)))
-
-(defn- handle-pg-keywords [_ctx _parsed]
-  (single-row-result "string_agg" PgWireServer/OID_TEXT ""))
 
 ;; --- Datahike versioning / branching ---------------------------------------
 
@@ -9673,8 +9564,8 @@
                       (let [out (aclone ^ints schema-oids)]
                         (doseq [{:keys [out-pos oid]} (:subqueries cs)]
                           (when (< out-pos (alength out))
-                            (aset out out-pos (types/oid->wire-int
-                                               (or oid PgWireServer/OID_TEXT)))))
+                            (aset-int out out-pos (types/oid->wire-int
+                                                   (or oid PgWireServer/OID_TEXT)))))
                         out)
                       schema-oids)]
     (int-array (map types/oid->wire-int (blend-visible-item-oids parsed schema-oids)))))
@@ -10379,8 +10270,7 @@
                              name
                              (throw (errors/pg-error :undefined-table
                                                      {:table (if schema (str schema "." logical) logical)}))))))
-                     (:tables parsed) (or (:table-schemas parsed) (repeat nil)))
-        table-set (set tables)]
+                     (:tables parsed) (or (:table-schemas parsed) (repeat nil)))]
     (if (:in-tx? @tx-state)
       (try
         (let [spec-db (:speculative-db @tx-state)
@@ -11007,18 +10897,18 @@
             _ (when (and row-type (catalog-objects/object-by-identity
                                    db catalog-objects/pg-type-oid new-namespace object-name))
                 (throw (ex-info (str "type \"" object-name "\" already exists in schema \"" new-schema "\"")
-                                {:sqlstate "42710"})))]
-        (let [sequence-storage (for [[counter object] sequence-objects
-                                     :when (nil? (:datahike.pg.object/storage-name object))]
-                                 [:db/add (:db/id object) :datahike.pg.object/storage-name counter])
-              move-data (into [] (mapcat #(catalog-objects/move-relation-object-tx % new-namespace)) moving)
-              data (cond-> (into move-data sequence-storage)
-                     (nil? (:datahike.pg.object/storage-name table))
-                     (conj [:db/add (:db/id table) :datahike.pg.object/storage-name storage]))]
-          (if (seq sequence-objects)
-            (guard-catalog-tx (into data (pin-defaults-for-moving-sequences db sequence-objects))
-                              (catalog-basis/capture db))
-            data))))))
+                                {:sqlstate "42710"})))
+            sequence-storage (for [[counter object] sequence-objects
+                                   :when (nil? (:datahike.pg.object/storage-name object))]
+                               [:db/add (:db/id object) :datahike.pg.object/storage-name counter])
+            move-data (into [] (mapcat #(catalog-objects/move-relation-object-tx % new-namespace)) moving)
+            data (cond-> (into move-data sequence-storage)
+                   (nil? (:datahike.pg.object/storage-name table))
+                   (conj [:db/add (:db/id table) :datahike.pg.object/storage-name storage]))]
+        (if (seq sequence-objects)
+          (guard-catalog-tx (into data (pin-defaults-for-moving-sequences db sequence-objects))
+                            (catalog-basis/capture db))
+          data)))))
 
 (defn- exec-ddl-schema [{:keys [conn tx-state session-id]} {:keys [tag] :as parsed}]
   (try
@@ -11351,7 +11241,7 @@
    CREATE TABLE path, so a copied column is created by the same code as
    a written-out one -- there is no second definition of what a column
    is that could drift."
-  [ctx parsed]
+  [parsed]
   (let [sql (:sql parsed)]
     (try
       (let [expanded (reduce (fn [s {:keys [start end source-table defaults?]}]
@@ -13209,8 +13099,8 @@
               col (alterable-column db table relation-oid column "ADD GENERATED")
               attr (:datahike.pg.column/storage-ident col)
               entity (d/entity db attr)
-              column-type (case (:datahike.pg.column/type-oid col)
-                            21 "smallint" 23 "integer" 20 "bigint" nil)
+              column-type ({21 "smallint" 23 "integer" 20 "bigint"}
+                           (:datahike.pg.column/type-oid col))
               invalid-column! (fn [reason]
                                 (throw (ex-info (str "column \"" column "\" of relation \""
                                                      logical-table "\" " reason)
@@ -13294,29 +13184,29 @@
   (let [action (if (= :set-not-null op) "SET NOT NULL" "DROP NOT NULL")
         column (alterable-column db table relation-oid name action)
         attr (:datahike.pg.column/storage-ident column)
-        schema (dbi/-schema db)]
-    (let [entity (d/entity db attr)
-          eid (:db/id entity)]
-      (case op
-        :set-not-null
-        (set-column-not-null-tx db table column only?)
+        schema (dbi/-schema db)
+        entity (d/entity db attr)
+        eid (:db/id entity)]
+    (case op
+      :set-not-null
+      (set-column-not-null-tx db table column only?)
 
-        :drop-not-null
-        (do
-          (when (identity-storage-column? db table attr)
-            (throw (ex-info (str "column \"" name "\" of relation \"" table
-                                 "\" is an identity column")
-                            {:sqlstate "42601"})))
-          (when (or (= :db.unique/identity (get-in schema [attr :db/unique]))
-                    (some (fn [[ident {:db/keys [unique tupleAttrs]}]]
-                            (and (keyword? ident) (= table (namespace ident))
-                                 (= :db.unique/identity unique)
-                                 (some #{attr} tupleAttrs)))
-                          schema))
-            (throw (ex-info (str "column \"" name "\" is in a primary key")
-                            {:sqlstate "42P16"})))
-          (when (:pg/not-null entity)
-            [[:db/retract eid :pg/not-null true]]))))))
+      :drop-not-null
+      (do
+        (when (identity-storage-column? db table attr)
+          (throw (ex-info (str "column \"" name "\" of relation \"" table
+                               "\" is an identity column")
+                          {:sqlstate "42601"})))
+        (when (or (= :db.unique/identity (get-in schema [attr :db/unique]))
+                  (some (fn [[ident {:db/keys [unique tupleAttrs]}]]
+                          (and (keyword? ident) (= table (namespace ident))
+                               (= :db.unique/identity unique)
+                               (some #{attr} tupleAttrs)))
+                        schema))
+          (throw (ex-info (str "column \"" name "\" is in a primary key")
+                          {:sqlstate "42P16"})))
+        (when (:pg/not-null entity)
+          [[:db/retract eid :pg/not-null true]])))))
 
 (defn- alter-default-metadata [default type-name column domain?]
   (let [{:keys [kind value raw]} default]
@@ -14782,7 +14672,7 @@
    reads it off disk. Both then drive `copy-feed-chunk!`/`copy-finish!`."
   [ctx parsed]
   (let [{:keys [schema copy-state conn tx-state]} ctx
-        {:keys [ns table columns options]} parsed
+        {:keys [table columns options]} parsed
         ns table
         db-now (when conn
                  (if (:in-tx? @tx-state)
@@ -15361,7 +15251,7 @@
                 ;; file rather than decode megabytes we will discard.
                 (when (nil? (:error @copy-state))
                   (recur)))))))
-      (catch java.io.IOException e
+      (catch java.io.IOException _
         (reset! copy-state nil)
         (throw (copy-file-error path))))
     (copy-finish! ctx)))
@@ -15703,21 +15593,21 @@
                        :else schema)
         parsed (binding [params/*temp-table-map* (if bind-relations? {} mapping)
                          params/*session-relations* relations]
-                 (sql/parse-sql sql parse-schema db true))]
+                 (sql/parse-sql sql parse-schema db true))
     ;; Preserve the ordinary parser's schema identity and deferred values for
     ;; sessions with no temp namespace. Rewriting is only needed once a temp
     ;; table exists or for the CREATE that introduces one.
-    (let [parsed (if (and (not bind-relations?) (not (#{:ddl-drop :ddl-alter :truncate} (:type parsed)))
-                          (or (seq mapping) (:temp? parsed)))
-                   (physicalize-temp-parse parsed temp-tables session-id db)
-                   (cond-> parsed
-                     bind-relations?
-                     (assoc :session-relations relations)))]
+        parsed (if (and (not bind-relations?) (not (#{:ddl-drop :ddl-alter :truncate} (:type parsed)))
+                        (or (seq mapping) (:temp? parsed)))
+                 (physicalize-temp-parse parsed temp-tables session-id db)
+                 (cond-> parsed
+                   bind-relations?
+                   (assoc :session-relations relations)))]
       ;; Metadata stamping creates a fresh map even on a parse-LRU hit. Keep
       ;; the underlying SELECT identity for result-shape reuse; its cache key
       ;; independently includes the exact current catalog basis.
-      (with-meta (retain-select-shape-plan parsed parsed)
-        (assoc (meta parsed) ::catalog-basis (catalog-basis/capture db))))))
+    (with-meta (retain-select-shape-plan parsed parsed)
+      (assoc (meta parsed) ::catalog-basis (catalog-basis/capture db)))))
 
 (defn- prepared-analysis-context [session-state temp-tables]
   {:search-path (effective-search-path session-state)
@@ -15994,8 +15884,7 @@
         ;; d/connect. Datahike may return the same cached connection to several
         ;; wire sessions, so each handler must release exactly its own reference.
         conn-released? (atom false)]
-    (reify PgWireServer$QueryHandler
-      EmbeddedTransaction
+    (reify EmbeddedTransaction
       (stage-tx! [_ tx-data]
         (assert-database-writable! "embedded transaction")
         (let [{:keys [in-tx? aborted? read-only?]} @tx-state]
@@ -16011,6 +15900,7 @@
           (guard-catalog-tx
            (with-retraction-overlap-guard (durable-replay-buffer tx-buffer) (d/db conn) nil))))
 
+      PgWireServer$QueryHandler
       (close [_]
         ;; pgwire client disconnected — equivalent to a PG backend
         ;; terminating. Release all row locks, advisory locks held by this
@@ -16585,7 +16475,7 @@
                   ;; PostgreSQL's SPI, with the connection it already has.
                   params/*statement-handler* (nested-executor this)
                   *max-result-rows* max-result-rows
-                  datahike.query/*disable-planner* false]
+                  dq/*disable-planner* false]
           (with-stmt-timeout (:statement-timeout @session-state)
         ;; If aborted, reject everything except ROLLBACK / ROLLBACK TO /
         ;; SAVEPOINT … — the latter two match PG behavior where a client
@@ -16803,7 +16693,7 @@
                             ;; rows committed together in one implicit-tx
                             ;; group (executemany) and collapse them onto a
                             ;; single entity. See freshen-tx-tempids.
-                            parsed (freshen-tx-tempids parsed)]
+                            parsed (freshen-tx-tempids parsed)
                         ;; ctx is the dispatch context shared across every
                         ;; per-type executor. Keys:
                         ;;   :conn           — Datahike conn for THIS db
@@ -16827,29 +16717,29 @@
                         ;;                     accumulator, rows-processed counter); set
                         ;;                     by exec-copy-from-stdin, mutated by
                         ;;                     copyChunk/copyComplete/copyAbort callbacks
-                        (let [ctx {:conn conn
-                                   :session-id session-id
-                                   :session-state session-state
-                                   :tx-state tx-state
-                                   :sql-prepared sql-prepared
-                                   :cursors cursors
-                                   :copy-state copy-state
-                                   :temp-tables temp-tables
-                                   :batch-state batch-state
-                                   :silently-accept silently-accept
-                                   :handler this
-                                   :sql sql
-                                   :db db
-                                   :schema schema
-                                   :on-create-database on-create-database
-                                   :on-delete-database on-delete-database
-                                   :registry-atom registry-atom
-                                   :unique-admissions
-                                   (or (:unique-admissions opts)
-                                       fallback-unique-admissions)
-                                   :secondary-index-config secondary-index-config
-                                   :secondary-index-build-timeout-ms
-                                   secondary-index-build-timeout-ms
+                            ctx {:conn conn
+                                 :session-id session-id
+                                 :session-state session-state
+                                 :tx-state tx-state
+                                 :sql-prepared sql-prepared
+                                 :cursors cursors
+                                 :copy-state copy-state
+                                 :temp-tables temp-tables
+                                 :batch-state batch-state
+                                 :silently-accept silently-accept
+                                 :handler this
+                                 :sql sql
+                                 :db db
+                                 :schema schema
+                                 :on-create-database on-create-database
+                                 :on-delete-database on-delete-database
+                                 :registry-atom registry-atom
+                                 :unique-admissions
+                                 (or (:unique-admissions opts)
+                                     fallback-unique-admissions)
+                                 :secondary-index-config secondary-index-config
+                                 :secondary-index-build-timeout-ms
+                                 secondary-index-build-timeout-ms
                                    ;; Optional `(fn [tx-data] -> tx-data)`
                                    ;; called BEFORE every INSERT/UPDATE/
                                    ;; DELETE's d/transact. Lets framework
@@ -16869,49 +16759,49 @@
                                    ;; would need wrap firing both
                                    ;; speculatively per-statement and at
                                    ;; commit. Track-issue follow-up.
-                                   :tx-wrap (or tx-wrap identity)}]
+                                 :tx-wrap (or tx-wrap identity)}]
                           ;; Implicit-transaction (extended-query groups):
                           ;; a write outside an explicit BEGIN opens an
                           ;; implicit tx so the rest of its message group
                           ;; (up to Sync) commits/rolls-back atomically.
                           ;; See open-implicit-tx! / commitImplicit and
                           ;; doc/design-alignment.md.
-                          (reject-read-only-write! tx-state session-state parsed)
-                          (when (and *implicit-tx-group*
-                                     (not *snapshot-db*)
-                                     (not (:in-tx? @tx-state))
-                                     (or (contains? write-parse-types (:type parsed))
-                                         (:for-update parsed)
-                                         (and (#{:simple-multi :extended} *implicit-tx-group*)
-                                              (copy-from? parsed))))
-                            (open-implicit-tx! ctx))
-                          (binding [params/*runtime-db* db
-                                    params/*session-relations* (:session-relations parsed)
-                                    regoid/*db* db
-                                    regoid/*relation-db* db
+                        (reject-read-only-write! tx-state session-state parsed)
+                        (when (and *implicit-tx-group*
+                                   (not *snapshot-db*)
+                                   (not (:in-tx? @tx-state))
+                                   (or (contains? write-parse-types (:type parsed))
+                                       (:for-update parsed)
+                                       (and (#{:simple-multi :extended} *implicit-tx-group*)
+                                            (copy-from? parsed))))
+                          (open-implicit-tx! ctx))
+                        (binding [params/*runtime-db* db
+                                  params/*session-relations* (:session-relations parsed)
+                                  regoid/*db* db
+                                  regoid/*relation-db* db
                                     ;; Row projections (RETURNING, CHECK,
                                     ;; ON CONFLICT) run their plans the
                                     ;; way a SELECT runs, so a deferred
                                     ;; sequence call resolves.
-                                    params/*row-execute*
-                                    (fn [plan plan-db]
-                                      (:results (select-rows (assoc ctx :db plan-db) plan)))
-                                    *statement-catalog-basis*
-                                    (when (contains? #{:insert :update :delete :truncate} (:type parsed))
-                                      (if-let [certificate
-                                               (when (:catalog-dependency-shape parsed)
-                                                 (schema-cached
-                                                  db [::admission-certificate
-                                                      (:catalog-dependency-shape parsed)
-                                                      (:catalog-target-name parsed)
-                                                      (:table parsed) (:ns parsed)]
-                                                  #(catalog-admission/capture
-                                                    db parsed
-                                                    (cached-row-constraint-metadata db (:table parsed)))))]
-                                        (vary-meta statement-basis assoc
-                                                   ::catalog-admission/certificate certificate)
-                                        statement-basis))]
-                            (case (:type parsed)
+                                  params/*row-execute*
+                                  (fn [plan plan-db]
+                                    (:results (select-rows (assoc ctx :db plan-db) plan)))
+                                  *statement-catalog-basis*
+                                  (when (contains? #{:insert :update :delete :truncate} (:type parsed))
+                                    (if-let [certificate
+                                             (when (:catalog-dependency-shape parsed)
+                                               (schema-cached
+                                                db [::admission-certificate
+                                                    (:catalog-dependency-shape parsed)
+                                                    (:catalog-target-name parsed)
+                                                    (:table parsed) (:ns parsed)]
+                                                #(catalog-admission/capture
+                                                  db parsed
+                                                  (cached-row-constraint-metadata db (:table parsed)))))]
+                                      (vary-meta statement-basis assoc
+                                                 ::catalog-admission/certificate certificate)
+                                      statement-basis))]
+                          (case (:type parsed)
                               ;; PostgreSQL aborts the transaction on ANY
                               ;; error inside a block. The exec-* paths
                               ;; that raise set `:aborted?` themselves, but
@@ -16921,17 +16811,17 @@
                               ;; NEXT statement ran, where PostgreSQL
                               ;; answers 25P02. One funnel, so every system
                               ;; statement gets it.
-                              :system                (let [r (exec-system ctx parsed)]
-                                                       (when (and (.error ^PgWireServer$QueryResult r)
-                                                                  (:in-tx? @tx-state))
-                                                         (swap! tx-state assoc :aborted? true))
-                                                       r)
-                              :select                (exec-locking-statement
-                                                      exec-select
-                                                      (assoc ctx :reuse-statement-catalogs?
-                                                             (nil? *cached-parsed*))
-                                                      parsed)
-                              :insert                (exec-locking-statement exec-insert ctx parsed)
+                            :system                (let [r (exec-system ctx parsed)]
+                                                     (when (and (.error ^PgWireServer$QueryResult r)
+                                                                (:in-tx? @tx-state))
+                                                       (swap! tx-state assoc :aborted? true))
+                                                     r)
+                            :select                (exec-locking-statement
+                                                    exec-select
+                                                    (assoc ctx :reuse-statement-catalogs?
+                                                           (nil? *cached-parsed*))
+                                                    parsed)
+                            :insert                (exec-locking-statement exec-insert ctx parsed)
                             ;; Templated simple-protocol UPDATE/DELETE ride
                             ;; the prepared-statement machinery: the exec
                             ;; paths re-translate WHERE and evaluate SET
@@ -16939,90 +16829,90 @@
                             ;; unused), so bind the templater's captured
                             ;; literals here. `or` keeps the real
                             ;; executePrepared binding when not templated.
-                              :update                (binding [*cached-bound*
-                                                               (or templated-bound *cached-bound*)]
-                                                       (exec-update ctx parsed))
-                              :delete                (binding [*cached-bound*
-                                                               (or templated-bound *cached-bound*)]
-                                                       (exec-delete ctx parsed))
-                              :truncate              (execute-ddl-invalidating
-                                                      tx-state #(exec-truncate ctx parsed))
+                            :update                (binding [*cached-bound*
+                                                             (or templated-bound *cached-bound*)]
+                                                     (exec-update ctx parsed))
+                            :delete                (binding [*cached-bound*
+                                                             (or templated-bound *cached-bound*)]
+                                                     (exec-delete ctx parsed))
+                            :truncate              (execute-ddl-invalidating
+                                                    tx-state #(exec-truncate ctx parsed))
                             ;; Every DDL exec-* invalidates the per-schema cache.
                             ;; PG metadata (`:pg/not-null` etc.) lives on schema-
                             ;; attribute entities but not in `(dbi/-schema db)`, so
                             ;; identity-keyed caches can't detect a constraint
                             ;; add via ALTER TABLE without an explicit bust.
-                              :ddl-create            (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-create ctx parsed))
-                              :ddl-create-view       (execute-ddl-invalidating
-                                                      tx-state #(execute-ddl-create-view ctx parsed))
-                              :ddl-create-sequence   (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-create-sequence ctx parsed))
-                              :ddl-alter-sequence    (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-alter-sequence ctx parsed))
-                              :ddl-add-column-identity (execute-ddl-invalidating
-                                                        tx-state #(exec-add-column-identity ctx parsed))
-                              :ddl-create-role       (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-create-role ctx parsed))
-                              :ddl-drop-role         (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-drop-role ctx parsed))
-                              :ddl-schema            (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-schema ctx parsed))
-                              :ddl-move-table-schema (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-schema ctx parsed))
-                              :ddl-create-table-as   (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-create-table-as ctx parsed))
-                              :ddl-create-table-like (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-create-table-like ctx parsed))
-                              :ddl-create-matview    (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-create-matview ctx parsed))
-                              :ddl-refresh-matview   (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-refresh-matview ctx parsed))
-                              :ddl-drop-matview      (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-drop-matview ctx parsed))
-                              :ddl-create-trigger    (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-create-trigger ctx parsed))
-                              :ddl-drop-trigger      (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-drop-trigger ctx parsed))
-                              :ddl-create-function   (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-create-function ctx parsed))
-                              :ddl-drop-function     (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-drop-function ctx parsed))
-                              :ddl-create-enum       (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-create-enum ctx parsed))
-                              :ddl-alter-enum        (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-alter-enum ctx parsed))
-                              :ddl-rename-enum       (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-rename-enum ctx parsed))
-                              :ddl-drop-enum         (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-drop-enum ctx parsed))
-                              :ddl-create-composite  (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-create-composite ctx parsed))
-                              :ddl-create-domain     (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-create-domain ctx parsed))
-                              :ddl-drop-domain       (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-drop-domain ctx parsed))
-                              :savepoint             (exec-savepoint ctx parsed)
-                              :release-savepoint     (exec-release-savepoint ctx parsed)
-                              :rollback-to-savepoint (exec-rollback-to-savepoint ctx parsed)
-                              :ddl-create-index      (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-create-index ctx parsed))
-                              :ddl-drop-index        (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-drop-index ctx parsed))
-                              :ddl-alter             (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-alter ctx parsed))
-                              :ddl-drop              (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-drop ctx parsed))
-                              :ddl-drop-view         (execute-ddl-invalidating
-                                                      tx-state #(execute-ddl-drop-view
-                                                                 (:conn ctx) parsed (:tx-state ctx)))
-                              :ddl-drop-sequence     (execute-ddl-invalidating
-                                                      tx-state #(exec-ddl-drop-sequence ctx parsed))
-                              :set-operation         (exec-set-operation ctx parsed)
-                              :full-join             (exec-full-join ctx parsed)
-                              :error                 (exec-error ctx parsed)
+                            :ddl-create            (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-create ctx parsed))
+                            :ddl-create-view       (execute-ddl-invalidating
+                                                    tx-state #(execute-ddl-create-view ctx parsed))
+                            :ddl-create-sequence   (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-create-sequence ctx parsed))
+                            :ddl-alter-sequence    (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-alter-sequence ctx parsed))
+                            :ddl-add-column-identity (execute-ddl-invalidating
+                                                      tx-state #(exec-add-column-identity ctx parsed))
+                            :ddl-create-role       (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-create-role ctx parsed))
+                            :ddl-drop-role         (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-drop-role ctx parsed))
+                            :ddl-schema            (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-schema ctx parsed))
+                            :ddl-move-table-schema (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-schema ctx parsed))
+                            :ddl-create-table-as   (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-create-table-as ctx parsed))
+                            :ddl-create-table-like (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-create-table-like parsed))
+                            :ddl-create-matview    (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-create-matview ctx parsed))
+                            :ddl-refresh-matview   (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-refresh-matview ctx parsed))
+                            :ddl-drop-matview      (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-drop-matview ctx parsed))
+                            :ddl-create-trigger    (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-create-trigger ctx parsed))
+                            :ddl-drop-trigger      (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-drop-trigger ctx parsed))
+                            :ddl-create-function   (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-create-function ctx parsed))
+                            :ddl-drop-function     (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-drop-function ctx parsed))
+                            :ddl-create-enum       (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-create-enum ctx parsed))
+                            :ddl-alter-enum        (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-alter-enum ctx parsed))
+                            :ddl-rename-enum       (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-rename-enum ctx parsed))
+                            :ddl-drop-enum         (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-drop-enum ctx parsed))
+                            :ddl-create-composite  (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-create-composite ctx parsed))
+                            :ddl-create-domain     (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-create-domain ctx parsed))
+                            :ddl-drop-domain       (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-drop-domain ctx parsed))
+                            :savepoint             (exec-savepoint ctx parsed)
+                            :release-savepoint     (exec-release-savepoint ctx parsed)
+                            :rollback-to-savepoint (exec-rollback-to-savepoint ctx parsed)
+                            :ddl-create-index      (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-create-index ctx parsed))
+                            :ddl-drop-index        (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-drop-index ctx parsed))
+                            :ddl-alter             (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-alter ctx parsed))
+                            :ddl-drop              (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-drop ctx parsed))
+                            :ddl-drop-view         (execute-ddl-invalidating
+                                                    tx-state #(execute-ddl-drop-view
+                                                               (:conn ctx) parsed (:tx-state ctx)))
+                            :ddl-drop-sequence     (execute-ddl-invalidating
+                                                    tx-state #(exec-ddl-drop-sequence ctx parsed))
+                            :set-operation         (exec-set-operation ctx parsed)
+                            :full-join             (exec-full-join ctx parsed)
+                            :error                 (exec-error ctx parsed)
                                   ;; fallback
-                              (error-result (str "Unknown parse result type: " (:type parsed)))))))))
+                            (error-result (str "Unknown parse result type: " (:type parsed))))))))
                   (catch Exception e
                     (when (:in-tx? @tx-state) (swap! tx-state assoc :aborted? true))
                     (classified-error "" e)))))))))))
@@ -17065,10 +16955,10 @@
                   (pg-resolve/with-symbol-resolver (f))))
               (fn [f] (pg-resolve/with-symbol-resolver (f))))
         statement (fn [f] (collecting-notices #(run f)))]
-    (reify PgWireServer$QueryHandler
-      EmbeddedTransaction
+    (reify EmbeddedTransaction
       (stage-tx! [_ tx-data] (run #(stage-tx! h tx-data)))
       (embedded-replay-data [_] (run #(embedded-replay-data h)))
+      PgWireServer$QueryHandler
       (execute [_ sql] (statement #(.execute h sql)))
       (executeInGroup [_ sql] (statement #(.executeInGroup h sql)))
       (executeInGroup [_ sql multi-statement?]
@@ -17476,7 +17366,7 @@
                                      :schema-flexibility :write}}))
 
      (pg/stop-server srv)"
-  [conn-or-registry & [{:keys [port host on-query default
+  [conn-or-registry & [{:keys [port host default
                                on-create-database on-delete-database
                                database-template]
                         :or {port 5432 host "127.0.0.1" default "datahike"}

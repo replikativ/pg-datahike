@@ -71,17 +71,17 @@
   [^String sql]
   (let [n (.length sql)]
     (loop [i 0 toks []]
-      (let [i (long (skip-ws sql i n))]
+      (let [i (skip-ws sql i n)]
         (cond
           (>= i n) toks
 
           ;; -- line comment
           (and (< (+ i 1) n) (= \- (.charAt sql i)) (= \- (.charAt sql (inc i))))
-          (recur (long (skip-line-comment sql (+ i 2) n)) toks)
+          (recur (skip-line-comment sql (+ i 2) n) toks)
 
           ;; /* block comment */
           (and (< (+ i 1) n) (= \/ (.charAt sql i)) (= \* (.charAt sql (inc i))))
-          (recur (long (skip-block-comment sql i n)) toks)
+          (recur (skip-block-comment sql i n) toks)
 
           (= \, (.charAt sql i)) (recur (unchecked-inc i) (conj toks [:comma ","]))
           (= \( (.charAt sql i)) (recur (unchecked-inc i) (conj toks [:lparen "("]))

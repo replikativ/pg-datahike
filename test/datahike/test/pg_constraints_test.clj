@@ -649,7 +649,7 @@
 
 (deftest advisory-locks-release-on-close
   (pg/reset-advisory-locks!)
-  (let [[a _ :as ab] (fresh-handler nil)
+  (let [[a] (fresh-handler nil)
         [b _ :as bb] (fresh-handler nil)]
     (try
       (is (= "t" (try-lock-result (.execute a "SELECT pg_try_advisory_lock(123)"))))

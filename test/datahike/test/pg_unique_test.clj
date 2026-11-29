@@ -15,7 +15,7 @@
      - Batch self-collision → 23505
      - ON CONFLICT DO UPDATE still upserts
      - d/transact map-form still upserts (Datomic compat)"
-  (:require [clojure.test :refer [deftest testing is use-fixtures]]
+  (:require [clojure.test :refer [deftest is use-fixtures]]
             [datahike.api :as d]
             [datahike.pg.server :as pg])
   (:import [datahike.pg PgWireServer PgWireServer$QueryHandlerFactory]

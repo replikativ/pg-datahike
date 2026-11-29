@@ -63,8 +63,6 @@
 (defn- rows [sql]
   (mapv vec (.-rows ^PgWireServer$QueryResult (.execute *handler* sql))))
 
-(defn- v [sql] (ffirst (rows sql)))
-
 (defn- tag [sql]
   (.-commandTag ^PgWireServer$QueryResult (.execute *handler* sql)))
 

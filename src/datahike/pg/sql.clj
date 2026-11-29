@@ -14,7 +14,6 @@
                               | {:type :system :result QueryResult}
                               | {:type :error :message str}"
   (:require [clojure.edn :as edn]
-            [clojure.set :as set]
             [clojure.string :as str]
             [datahike.api :as d]
             [datahike.query :as dq]
@@ -29,7 +28,6 @@
             [datahike.pg.errors :as errors]
             [datahike.pg.sql.cast :as sql-cast]
             [datahike.pg.sql.classify :as cls]
-            [datahike.pg.sql.coerce :as coerce]
             [datahike.pg.sql.copy :as copy]
             [datahike.pg.sql.database :as database]
             [datahike.pg.sql.types :as user-types]
@@ -42,7 +40,6 @@
             [datahike.pg.sql.ctx :as ctx]
             [datahike.pg.sql.ddl :as ddl]
             [datahike.pg.sql.expr :as expr]
-            [datahike.pg.sql.fns :as fns]
             [datahike.pg.sql.index-predicate :as index-predicate]
             [datahike.pg.sql.grouping-validation :as grouping-validation]
             [datahike.pg.jsonb]
@@ -56,19 +53,18 @@
            [net.sf.jsqlparser.statement.select
             PlainSelect SelectItem AllColumns Join OrderByElement
             ParenthesedSelect SetOperationList TableStatement Values
-            UnionOp IntersectOp ExceptOp Limit Offset]
+            UnionOp IntersectOp ExceptOp]
            [net.sf.jsqlparser.schema Column Table]
            [net.sf.jsqlparser.expression.operators.relational
             ParenthesedExpressionList]
            [net.sf.jsqlparser.expression
             BooleanValue Function LongValue DoubleValue StringValue NullValue
             SignedExpression
-            CaseExpression CastExpression ArrayConstructor JdbcParameter]
+            CaseExpression CastExpression ArrayConstructor]
            [net.sf.jsqlparser.statement.create.table CreateTable ColumnDefinition Index$ColumnParams]
            [net.sf.jsqlparser.statement.create.view CreateView]
-           [net.sf.jsqlparser.statement.create.sequence CreateSequence]
            [net.sf.jsqlparser.statement.insert Insert]
-           [net.sf.jsqlparser.statement.update Update UpdateSet]
+           [net.sf.jsqlparser.statement.update Update]
            [net.sf.jsqlparser.statement.delete Delete]
            [net.sf.jsqlparser.statement.drop Drop]
            [net.sf.jsqlparser.statement.alter
@@ -1074,7 +1070,7 @@
    way, and a statement whose grammar this parser DOES know is
    unaffected."
   [^Throwable e]
-  (let [root (loop [t e] (if-let [c (.getCause t)] (recur c) t))]
+  (let [^Throwable root (loop [t e] (if-let [c (.getCause t)] (recur c) t))]
     (when (instance? net.sf.jsqlparser.parser.ParseException root)
       (let [msg (or (.getMessage root) "")]
         (ex-info (if-let [[_ tok] (re-find #"Encountered unexpected token: \"([^\"]*)\"" msg)]
@@ -1095,7 +1091,7 @@
    Keyed on the failing input string appearing in THIS statement as a
    `$`-placeholder, so an overflow from anywhere else is left alone."
   [^Throwable e ^String sql]
-  (let [root (loop [t e] (if-let [c (.getCause t)] (recur c) t))]
+  (let [^Throwable root (loop [t e] (if-let [c (.getCause t)] (recur c) t))]
     (when (instance? NumberFormatException root)
       (when-let [[_ digits] (re-find #"For input string: \"(\d+)\""
                                      (or (.getMessage root) ""))]
@@ -1797,8 +1793,7 @@
                                       :literal-rows (mapv vector vs)})
 
                                    unnest-val
-                                   (let [fake-ctx (ctx/make-ctx cte-schema {} nil {:db cte-db :parse-sql parse-sql})
-                               ;; Evaluate the fill expression once. CAST
+                                   (let [;; Evaluate the fill expression once. CAST
                                ;; is the only complex form we need here;
                                ;; other literals fall back to raw text.
                                          v (cond
@@ -1924,7 +1919,7 @@
                                                               (some-> (.getColumnName ^net.sf.jsqlparser.schema.Column expr)
                                                                       str/lower-case))
                                                              (instance? CaseExpression expr)
-                                                             (let [case-fn (expr/translate-case-expr fake-ctx ^CaseExpression expr)
+                                                             (let [_ (expr/translate-case-expr fake-ctx ^CaseExpression expr)
                                                                    in-args @(:in-args fake-ctx)
                                                                    fn-val (last in-args)]
                                                                (if fn-val (fn-val) :__null__))

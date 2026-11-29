@@ -35,8 +35,7 @@
 
    `opts` keys: `:delimiter` (1-char String, required),
                 `:null-marker` (String, required).
-   Output: rows are vectors of (String | `::null`)."
-  (:require [clojure.string :as str]))
+   Output: rows are vectors of (String | `::null`).")
 
 ;; ----------------------------------------------------------------------------
 ;; Decoder state — a plain map. Operations return a new state.
@@ -192,10 +191,11 @@
 ;; Streaming chunk processor
 ;; ----------------------------------------------------------------------------
 
-(defn- detect-eol [eol-type c next-c]
+(defn- detect-eol
   "Given current eol-type, and the current/next chars, return the new
    eol-type and how many chars to consume for the terminator. Returns
    nil if the char is not a line terminator."
+  [eol-type c next-c]
   (cond
     (and (= c \return) (= next-c \newline))
     [:crnl 2]

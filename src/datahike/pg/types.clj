@@ -20,8 +20,7 @@
             [datahike.pg.datetime.tokens :as datetime-tokens]
             [datahike.pg.datetime.zone :as datetime-zone]
             [datahike.pg.errors :as errors]
-            [datahike.pg.pg-catalog :as pg-catalog])
-  (:import [datahike.pg PgWireServer]))
+            [datahike.pg.pg-catalog :as pg-catalog]))
 
 ;; ============================================================================
 ;; PostgreSQL type OIDs (from pg_type.dat)
@@ -1767,9 +1766,6 @@
 (defn offset-text [^java.time.ZoneOffset offset]
   (offset-seconds-text (.getTotalSeconds offset)))
 
-(defn- timestamp-text [^java.time.LocalDateTime ldt]
-  (str (.toLocalDate ldt) " " (time-text (.toLocalTime ldt))))
-
 ;; ── DateStyle ──────────────────────────────────────────────────────────
 ;;
 ;; PostgreSQL's date/timestamp OUTPUT format is a session setting, and
@@ -1994,7 +1990,7 @@
   ;; `2001-02-03 00:00:00+00 BC`. Appending it around the whole string
   ;; put it after, which no style writes.
   ([ldt ds] (timestamp->pg-text ldt ds nil))
-  ([^java.time.LocalDateTime ldt [style order :as ds] zone-text]
+  ([^java.time.LocalDateTime ldt [style :as ds] zone-text]
    (let [d (.toLocalDate ldt)
          t (time-text (.toLocalTime ldt))
          ;; The era goes after the TIME in a timestamp, not after the

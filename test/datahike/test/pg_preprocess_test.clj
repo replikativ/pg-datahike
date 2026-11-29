@@ -13,6 +13,7 @@
    matching `*-still-rewrites` test asserts the legitimate
    target-shape is still handled."
   (:require [clojure.test :refer [deftest testing is]]
+            [datahike.pg.server :as pg]
             [datahike.pg.sql :as sql]))
 
 ;; The fn under test is private; reach in via the var.
@@ -117,13 +118,13 @@
 
 (deftest statement-timeout-in-string-literal-not-extracted
   (testing "a SELECT whose literal mentions `set statement_timeout = 5s` must NOT trigger a timeout"
-    (let [parse #'datahike.pg.server/parse-statement-timeout
+    (let [parse #'pg/parse-statement-timeout
           sql "SELECT * FROM t WHERE note = 'set statement_timeout to 5s'"]
       (is (nil? (parse sql))))))
 
 (deftest statement-timeout-set-extracted
   (testing "real SET statement_timeout extracts the milliseconds value"
-    (let [parse #'datahike.pg.server/parse-statement-timeout]
+    (let [parse #'pg/parse-statement-timeout]
       (is (= 5000 (parse "SET statement_timeout = 5000")))
       (is (= 5000 (parse "SET statement_timeout = '5s'")))
       (is (= 0 (parse "SET statement_timeout TO DEFAULT")))

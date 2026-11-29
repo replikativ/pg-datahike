@@ -36,7 +36,6 @@
            [net.sf.jsqlparser.statement.create.table
             CreateTable ColumnDefinition ColDataType Index
             CheckConstraint ForeignKeyIndex]
-           [net.sf.jsqlparser.statement.create.sequence CreateSequence]
            [net.sf.jsqlparser.parser CCJSqlParserUtil]
            [java.nio.charset StandardCharsets]
            [java.util.function Consumer]

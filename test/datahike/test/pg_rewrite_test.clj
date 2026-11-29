@@ -5,6 +5,7 @@
    the REFERENCES lifter."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest testing is]]
+            [datahike.pg.errors :as errors]
             [datahike.pg.sql.classify :as cls]
             [datahike.pg.sql.rewrite :as rw]))
 
@@ -68,7 +69,7 @@
         ;; contract clients see, not the raw ex-data shape. Throw sites
         ;; describe errors structurally via :error keys; classifier
         ;; maps to SQLSTATE.
-        (is (= "0A000" (first (datahike.pg.errors/classify-exception ex))))))))
+        (is (= "0A000" (first (errors/classify-exception ex))))))))
 
 (deftest inline-references-table-level-not-stripped
   (testing "FOREIGN KEY (col) REFERENCES … is preserved — preceded by )"
@@ -197,11 +198,11 @@
 (deftest multi-rule-composition
   (let [sql (str "CREATE TABLE c (pid INT REFERENCES p(id));\n"
                  "CREATE INDEX ON c (pid);\n"
-                 "SELECT FROM c WHERE pid IS NOT NULL")]
-    (let [out (rw/rewrite sql rw/default-rules)]
-      (is (re-find #"FOREIGN KEY\s*\(\s*pid\s*\)\s+REFERENCES" out))
-      (is (re-find #"idx_auto_\d+" out))
-      (is (re-find #"SELECT 1 FROM" out)))))
+                 "SELECT FROM c WHERE pid IS NOT NULL")
+        out (rw/rewrite sql rw/default-rules)]
+    (is (re-find #"FOREIGN KEY\s*\(\s*pid\s*\)\s+REFERENCES" out))
+    (is (re-find #"idx_auto_\d+" out))
+    (is (re-find #"SELECT 1 FROM" out))))
 
 (deftest negative-numeric-scale-is-packed-for-jsqlparser
   (let [rewrite #(rw/rewrite % [rw/negative-numeric-scale-rule])]

@@ -5,8 +5,7 @@
             [clojure.string :as str]
             [datahike.api :as d]
             [datahike.pg.mirror :as mirror]
-            [datahike.pg.mirror.spool :as spool]
-            [datahike.pg.server :as pg])
+            [datahike.pg.mirror.spool :as spool])
   (:import [java.io PushbackReader]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]

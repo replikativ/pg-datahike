@@ -17,7 +17,8 @@
    The test set deliberately includes the pgjdbc `getSchemas()` idiom
    `(pg_catalog.current_schemas(true))[1]` — Metabase's current sync
    blocker — as an end-to-end assertion."
-  (:require [clojure.test :refer [deftest testing is use-fixtures]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest testing is use-fixtures]]
             [datahike.api :as d]
             [datahike.pg.server :as pg])
   (:import [datahike.pg PgWireServer$QueryResult]
@@ -82,10 +83,6 @@
 (defn- rows [sql]
   (let [^PgWireServer$QueryResult r (.execute *handler* sql)]
     (mapv vec (.-rows r))))
-
-(defn- oids [sql]
-  (let [^PgWireServer$QueryResult r (.execute *handler* sql)]
-    (vec (.-columnOids r))))
 
 (defn- error-info [sql]
   (let [^PgWireServer$QueryResult r (.execute *handler* sql)]
@@ -314,13 +311,13 @@
     (let [[[s]] (rows "SELECT array_agg(name) FROM t")]
       (is (string? s))
       (is (= #{"alice" "bob" "charlie"}
-             (set (-> s (subs 1 (dec (count s))) (clojure.string/split #","))))))))
+             (set (-> s (subs 1 (dec (count s))) (str/split #","))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; pgjdbc Extended Query: RowDescription + getMetaData
 ;; ---------------------------------------------------------------------------
 
-(defn- ^Connection jdbc-conn []
+(defn- jdbc-conn ^Connection []
   (DriverManager/getConnection
    (str *jdbc-url* "&preferQueryMode=extended")))
 

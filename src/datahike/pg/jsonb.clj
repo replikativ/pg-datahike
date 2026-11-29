@@ -125,7 +125,7 @@
   Object
   (toString [_] (str "#JsonObject" (vec pairs))))
 
-(defn- ->JsonObject [pairs] (JsonObject. pairs))
+(alter-meta! #'->JsonObject assoc :private true)
 
 (defn- json-object-pairs [^JsonObject o] (.-pairs o))
 

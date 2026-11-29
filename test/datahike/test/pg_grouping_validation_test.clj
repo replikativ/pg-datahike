@@ -108,7 +108,7 @@
                           (catch clojure.lang.ExceptionInfo e (first (errors/classify-exception e))))))
       (is (= original (str ast))))))
 
-(defn- ^Connection connect [port]
+(defn- connect ^Connection [port]
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" port
         "/grouping_validation?user=x&password=x&sslmode=disable&binaryTransfer=false")))

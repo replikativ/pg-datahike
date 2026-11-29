@@ -89,7 +89,7 @@
   ;; `$1` becomes indistinguishable from a `0` the rewriter lifted --
   ;; `SELECT 0` came back as the function's first argument.
   (let [ast (pl/parse-body "BEGIN RETURN $1 + $2; END")]
-    (is (= (str "__plpgsql_arg_1 + __plpgsql_arg_2")
+    (is (= "__plpgsql_arg_1 + __plpgsql_arg_2"
            (:expr (first (:body ast)))))))
 
 (deftest a-body-that-cannot-run-is-named-at-create-time

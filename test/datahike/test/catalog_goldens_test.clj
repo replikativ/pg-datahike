@@ -21,7 +21,6 @@
   (:require [clojure.java.io :as io]
             [clojure.pprint :as pp]
             [clojure.edn :as edn]
-            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [datahike.api :as d]
             [datahike.pg :as pg])

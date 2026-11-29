@@ -37,12 +37,12 @@
 
 (use-fixtures :each nt-fixture)
 
-(defn- ^Connection jdbc []
+(defn- jdbc ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port*
         "/t?user=x&password=x&sslmode=disable&binaryTransfer=false")))
 
-(defn- ^Connection jdbc-simple []
+(defn- jdbc-simple ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port*
         "/t?user=x&password=x&sslmode=disable&binaryTransfer=false"

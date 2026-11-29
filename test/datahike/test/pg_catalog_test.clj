@@ -1104,13 +1104,13 @@
 (deftest test-string-literal-coerced-in-in-clause
   (testing "oid IN ('a','b','c') — each unknown literal coerced"
     (let [oids (set (map first
-                         (rows "SELECT oid FROM pg_class WHERE relname IN ('person','pg_class')")))]
-      ;; The IN-list literals are digit strings; the typinput should
-      ;; long-coerce them and match.
-      (let [oid-list (str/join "," (map #(str "'" % "'") oids))
-            r (ex (str "SELECT oid FROM pg_class WHERE oid IN (" oid-list ")"))]
-        (is (nil? (:err r)))
-        (is (= oids (set (map first (:rows r)))))))))
+                         (rows "SELECT oid FROM pg_class WHERE relname IN ('person','pg_class')")))
+          ;; The IN-list literals are digit strings; the typinput should
+          ;; long-coerce them and match.
+          oid-list (str/join "," (map #(str "'" % "'") oids))
+          r (ex (str "SELECT oid FROM pg_class WHERE oid IN (" oid-list ")"))]
+      (is (nil? (:err r)))
+      (is (= oids (set (map first (:rows r))))))))
 
 (deftest test-string-literal-coerced-in-between
   (testing "oid BETWEEN '<lo>' AND '<hi>' — both bounds typinput-coerced"

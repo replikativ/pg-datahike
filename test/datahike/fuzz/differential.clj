@@ -885,7 +885,7 @@
   []
   (for [[group lits] interval-literals
         lit lits
-        [proj sql]
+        [_ sql]
         [[:text (str "SELECT " (iv lit) "::interval::text")]
          [:value (str "SELECT justify_interval(" (iv lit) "::interval)::text")]
          [:column (str "SELECT a::text FROM (VALUES (" (iv lit)

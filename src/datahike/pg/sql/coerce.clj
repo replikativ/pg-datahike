@@ -74,9 +74,9 @@
                               0x3FFFFFFFFFFFFFFF)))]
     (java.util.UUID. msb lsb)))
 
-(defn ^long bigint->long
+(defn bigint->long
   "BigInteger → primitive long, or raise `22003 numeric_value_out_of_range`."
-  [^BigInteger bi]
+  ^long [^BigInteger bi]
   (if (and (>= (.compareTo bi LONG_MIN_BI) 0)
            (<= (.compareTo bi LONG_MAX_BI) 0))
     (.longValueExact bi)
@@ -84,7 +84,7 @@
                      (str "bigint out of range: " (.toString bi))
                      {:value bi}))))
 
-(defn ^long coerce-bigint
+(defn coerce-bigint
   "Coerce a numeric value to a Java long with PG-style overflow checking.
 
    Raises `22003 numeric_value_out_of_range` when v exceeds Long range.
@@ -95,7 +95,7 @@
    Strings: parsed strictly as integers (no decimal point, no
    exponent). Use `coerce-numeric :long` if you want decimal-string
    support."
-  [v]
+  ^long [v]
   (cond
     (instance? Long v) v
     (or (instance? Integer v) (instance? Short v) (instance? Byte v))
@@ -145,11 +145,11 @@
         ("-inf" "-infinity")                     Double/NEGATIVE_INFINITY
         nil))))
 
-(defn ^BigDecimal parse-decimal
+(defn parse-decimal
   "Parse a string as BigDecimal — accepts scientific notation, trims
    whitespace. Raises `22P02` on unparseable input. Returns nil for
    nil input. Empty / whitespace-only strings raise 22P02."
-  [s]
+  ^BigDecimal [s]
   (when (some? s)
     (let [raw (str s)
           t (.trim ^String raw)]
@@ -170,7 +170,7 @@
     (throw (pg-error "22003" "value overflows numeric format")))
   value)
 
-(defn ^BigDecimal parse-numeric-text
+(defn parse-numeric-text
   "PostgreSQL `numeric_in` for finite values.
 
    In addition to decimal/scientific notation, PostgreSQL 17 accepts a
@@ -179,7 +179,7 @@
    also accepted. BigDecimal itself supports none of those extensions, so
    validate their placement before removing separators or converting the
    integer radix."
-  [s]
+  ^BigDecimal [s]
   (when (some? s)
     (let [raw (str s)
           t (.trim ^String raw)

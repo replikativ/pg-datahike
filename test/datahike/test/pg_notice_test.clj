@@ -16,8 +16,7 @@
    Wordings are a PostgreSQL 17 oracle's, including the one place its
    notice and its error disagree: `DROP FUNCTION IF EXISTS f(int)`
    warns about `f(pg_catalog.int4)` and errors about `f(integer)`."
-  (:require [clojure.string :as str]
-            [clojure.test :refer [deftest is testing use-fixtures]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [datahike.api :as d]
             [datahike.pg.server :as pg])
   (:import [java.sql Connection DriverManager SQLWarning]))
@@ -38,7 +37,7 @@
 
 (use-fixtures :each nt-fixture)
 
-(defn- ^Connection jdbc []
+(defn- jdbc ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port*
         "/nt?user=x&password=x&sslmode=disable&binaryTransfer=false")))

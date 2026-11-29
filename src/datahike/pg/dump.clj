@@ -221,21 +221,6 @@
 ;; Identifier quoting
 ;; ----------------------------------------------------------------------------
 
-(def ^:private pg-reserved-words
-  "Subset of PG reserved words we always quote. Not exhaustive — when
-   in doubt the dump output gets a quoted ident, which is always safe
-   except for the small gotcha that `\"col\"` and `\"COL\"` are
-   distinct identifiers in PG (lowercase-ident-folding only happens
-   for unquoted names). We emit the name as STORED: for a database
-   created by a current pg-datahike that is already folded, but a
-   database predating the fold keeps `MixedCase` and a Datalog-native
-   one keeps `firstName`. Quoting verbatim is what makes those restore
-   unchanged — at the cost that dump/restore does NOT normalise case."
-  #{"order" "user" "table" "select" "from" "where" "group"
-    "by" "and" "or" "not" "in" "is" "null" "true" "false"
-    "primary" "key" "foreign" "references" "unique" "check"
-    "default" "create" "alter" "drop" "as" "on"})
-
 (defn quote-ident
   "A SQL identifier, quoted. Public because the trigger path materialises
    transition tables through SQL text and must quote names the same way."
@@ -403,7 +388,7 @@
    FK descriptor."
   [tables]
   (for [{:keys [table columns]} tables
-        {:keys [name ident ent]} columns
+        {:keys [name ent]} columns
         :let [target-ns (:datahike.pg/references ent)]
         :when target-ns]
     {:table table
@@ -541,7 +526,7 @@
 (defn- escape-text-field
   "Apply PG COPY text-format escaping: backslash, tab, newline, CR
    are backslash-escaped. NULL → \\N."
-  [v col]
+  [v]
   (cond
     (nil? v) "\\N"
     (boolean? v) (if v "t" "f")
@@ -568,7 +553,7 @@
         body (str/join
               "\n"
               (for [row rows]
-                (str/join "\t" (map (fn [v c] (escape-text-field v c)) row cols))))]
+                (str/join "\t" (map (fn [v _] (escape-text-field v)) row cols))))]
     (if (seq rows)
       (str header "\n" body "\n\\.")
       (str header "\n\\."))))

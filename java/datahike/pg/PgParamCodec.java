@@ -757,14 +757,6 @@ public final class PgParamCodec {
     }
 
     /**
-     * Encode a Java/Clojure value as PG binary for the given OID, or
-     * return null when binary is not supported for this type. Caller
-     * then falls back to text. Never throws — coercion failures fall
-     * back too. The handler stringifies values before sendDataRow
-     * sees them, so most cases parse the text representation on the
-     * fly to the target type.
-     */
-    /**
      * Whether {@link #encodeBinary} has an implementation for this OID.
      * The wire layer uses this at RowDescription time to downgrade any
      * binary result-format request to text for OIDs we can't encode,
@@ -951,6 +943,14 @@ public final class PgParamCodec {
         return value;
     }
 
+    /**
+     * Encode a Java/Clojure value as PG binary for the given OID, or
+     * return null when binary is not supported for this type. Caller
+     * then falls back to text. Never throws — coercion failures fall
+     * back too. The handler stringifies values before sendDataRow
+     * sees them, so most cases parse the text representation on the
+     * fly to the target type.
+     */
     public static byte[] encodeBinary(int oid, Object value) {
         if (value == null) return null;
         try {

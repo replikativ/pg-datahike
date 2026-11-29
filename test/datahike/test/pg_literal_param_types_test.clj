@@ -43,16 +43,16 @@
 
 (use-fixtures :each lp-fixture)
 
-(defn- ^Connection jdbc []
+(defn- jdbc ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port*
         "/lp?user=x&password=x&sslmode=disable&binaryTransfer=false")))
 
-(defn- ^Connection jdbc-simple
+(defn- jdbc-simple
   "pgjdbc uses the EXTENDED protocol even for `Statement`, so reaching the
    simple-query path -- the one the plan-cache rewrite lives on -- needs
    this explicitly."
-  []
+  ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port*
         "/lp?user=x&password=x&sslmode=disable&binaryTransfer=false"

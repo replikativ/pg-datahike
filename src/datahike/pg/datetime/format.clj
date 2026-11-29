@@ -565,8 +565,7 @@
         skip-spaces (fn [p] (loop [p p k (identity 0)]
                               (if (and (< (long p) n) (space? (.charAt in (int p))))
                                 (recur (inc (long p)) (inc (long k)))
-                                [p k])))
-        len-of {:HH 2 :HH12 2 :HH24 2 :MS 3 :US 6 :IDDD 3 :ID 1 :TZH 2 :TZM 2}]
+                                [p k])))]
     ;; Boxed loop locals (`identity`): primitive ones captured by the
     ;; closures in the body trip the compiler.
     (loop [idx (identity 0) pos (identity 0) extra (identity 0) fx? false tmfc {}]
@@ -693,10 +692,12 @@
              tm)
         tmfc (if (not (zero? (g :w))) (assoc tmfc :dd (inc (* 7 (dec (g :w))))) tmfc)
         g #(long (get tmfc % 0))
-        tm (cond-> tm
-             (not (zero? (g :dd))) (do (swap! fmask conj :mday) (assoc tm :mday (g :dd))))
-        tm (cond-> tm
-             (not (zero? (g :mm))) (do (swap! fmask conj :mon) (assoc tm :mon (g :mm))))
+        tm (if (zero? (g :dd))
+             tm
+             (do (swap! fmask conj :mday) (assoc tm :mday (g :dd))))
+        tm (if (zero? (g :mm))
+             tm
+             (do (swap! fmask conj :mon) (assoc tm :mon (g :mm))))
         tm (if (and (not (zero? (g :ddd))) (or (<= (long (:mon tm)) 1) (<= (long (:mday tm)) 1)))
              (do
                (when (and (zero? (long (:year tm))) (not bc?))
@@ -774,7 +775,7 @@
                 us))
           secs (+ epoch-2000 (Math/floorDiv us 1000000))
           nanos (* 1000 (Math/floorMod us 1000000))]
-      (when (or (> (Math/abs (long (:year tm))) 294276))
+      (when (> (Math/abs (long (:year tm))) 294276)
         (out-of-range! "timestamp out of range"))
       (.atOffset (java.time.Instant/ofEpochSecond secs nanos) java.time.ZoneOffset/UTC))
     ;; a field too large for the arithmetic -- `to_timestamp('1500000000.5', 'J')`

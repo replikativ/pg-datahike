@@ -1,6 +1,7 @@
 (ns datahike.test.pg-catalog-objects-test
   (:require [clojure.test :refer [deftest is]]
             [datahike.api :as d]
+            [datahike.test.pg-migration-fixture :as migration]
             [datahike.core :as dc]
             [datahike.pg.catalog.objects :as objects]
             [datahike.pg.schema :as schema]
@@ -330,7 +331,7 @@
                      {:db/ident :polygenelubricants/db-row-exists
                       :db/valueType :db.type/boolean
                       :db/cardinality :db.cardinality/one}])
-        ((deref (ns-resolve 'datahike.pg.server 'ensure-pg-schema!)) conn)
+        (migration/ensure-pg-schema! conn)
         (let [db (d/db conn)
               aa (schema/table-oid db "Aa")
               bb (schema/table-oid db "BB")
@@ -344,7 +345,7 @@
                        db objects/pg-class-oid
                        objects/public-namespace-oid "Aa"))))
           ;; A second startup is a version-checked no-op, not a reseed.
-          ((deref (ns-resolve 'datahike.pg.server 'ensure-pg-schema!)) conn)
+          (migration/ensure-pg-schema! conn)
           (is (= [aa bb minimum-hash next-before]
                  [(schema/table-oid (d/db conn) "Aa")
                   (schema/table-oid (d/db conn) "BB")
@@ -374,7 +375,7 @@
            :db/cardinality :db.cardinality/one}
           {:datahike.pg.enum/name "legacy_mood"
            :datahike.pg.enum/values-ordered "sad\nhappy"}])
-        ((deref (ns-resolve 'datahike.pg.server 'ensure-pg-schema!)) conn)
+        (migration/ensure-pg-schema! conn)
         (let [db (d/db conn)
               enum (first (schema/enum-types db))
               object (objects/object-by-identity
@@ -411,7 +412,7 @@
                               (map (fn [column]
                                      [:db/retractEntity (:db/id column)]))
                               column-rows))
-            ((deref (ns-resolve 'datahike.pg.server 'ensure-pg-schema!)) conn)
+            (migration/ensure-pg-schema! conn)
             (is (= objects/catalog-version
                    (:datahike.pg.catalog/version
                     (objects/catalog-entity (d/db conn)))))
@@ -459,7 +460,7 @@
                      :datahike.pg.catalog/version 1]]
                    (map (fn [column] [:db/retractEntity (:db/id column)]))
                    columns))
-            ((deref (ns-resolve 'datahike.pg.server 'ensure-pg-schema!)) conn)
+            (migration/ensure-pg-schema! conn)
             (let [upgraded (d/db conn)
                   new-oid (schema/table-oid upgraded "invalid_oid")
                   upgraded-columns (objects/columns-by-relation upgraded new-oid)]
@@ -591,7 +592,7 @@
                            {:db/ident attr :db/cardinality :db.cardinality/one
                             :db/valueType :db.type/string}))
         (d/transact conn [{:pg/fk-child-table "child" :pg/fk-parent-table "parent"}])
-        (#'server/ensure-pg-schema! conn)
+        (migration/ensure-pg-schema! conn)
         (let [db (d/db conn)]
           (is (every? #(not (get-in (:schema db) [% :db/index])) endpoints))
           (is (= #{["child" "parent"]}

@@ -13,7 +13,7 @@
      (replay \"timestamp\" 40)        ; the first 40 statements, all diffs"
   (:require [clojure.java.io :as io]
             [clojure.string :as str])
-  (:import [java.sql Connection DriverManager SQLException Statement ResultSet]))
+  (:import [java.sql Connection DriverManager SQLException]))
 
 ;; Both servers are the developer's own: the oracle is the PostgreSQL 17
 ;; `bb pg-oracle` starts, the target the `bb pg-server` on 15432. Override

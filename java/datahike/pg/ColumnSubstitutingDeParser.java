@@ -36,6 +36,9 @@ public final class ColumnSubstitutingDeParser extends ExpressionDeParser {
 
     /** An expression shape this deparser cannot substitute columns in. */
     public static final class Unsupported extends RuntimeException {
+        @java.io.Serial
+        private static final long serialVersionUID = -738746493668042815L;
+
         public Unsupported(String shape) {
             super(shape);
         }

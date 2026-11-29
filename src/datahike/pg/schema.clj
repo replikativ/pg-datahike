@@ -115,9 +115,9 @@
 ;;      {:db/ident :person/ssn        :datahike.pg/hidden     true}
 ;;      {:db/ident :person/company    :datahike.pg/references :company/id}])
 ;;
-;; The server's ensure-pg-schema! installs the meta-attr definitions
-;; automatically so users can transact hints without pre-declaring under
-;; `:schema-flexibility :write`; `:read` callers can eagerly call
+;; The server installs the meta-attr definitions during catalog admission
+;; via prepare-pg-schema-tx. With `:schema-flexibility :write`, users can
+;; transact hints after admission. With `:read`, callers can eagerly call
 ;; (d/transact conn pgs/hint-schema) first.
 
 (def hint-schema
@@ -128,9 +128,8 @@
    already-transacted schema entity — a necessary limit on real schema
    migration but one that makes ident-attached annotations impractical.
 
-   `ensure-pg-schema!` in server.clj installs this for every handler-
-   backed conn. Users can also transact it eagerly under
-   `:schema-flexibility :read`."
+   The server installs this during catalog admission. Users can also
+   transact it eagerly under `:schema-flexibility :read`."
   [{:db/ident :datahike.pg/for-ident
     :db/valueType :db.type/keyword
     :db/cardinality :db.cardinality/one
@@ -193,10 +192,10 @@
 
 (defn ensure-hint-schema!
   "Idempotently install the :datahike.pg/* hint schema attrs on `conn`.
-   Safe to call multiple times. Called automatically by `set-hint!` and
-   by the server's `ensure-pg-schema!`. Exposed as public so callers
-   running under `:schema-flexibility :read` can prime the schema
-   before their first `set-hint!` or eager hint transaction."
+   Safe to call multiple times. `set-hint!` calls this automatically.
+   Server catalog admission installs the same schema in its transaction.
+   Callers running under `:schema-flexibility :read` can use this to
+   prime the schema before the first `set-hint!` or hint transaction."
   [conn]
   (let [transact-fn d/transact
         db-fn       d/db
@@ -496,10 +495,6 @@
    inferred ref-targets. Refs with no current data and no convention
    match warn the user to set a hint."
   [db schema ref-targets]
-  (when-not (and db schema)
-    ;; No db (parse-only path) — we can't probe data; just return as-is
-    ;; but still keep the warn-once for unmapped one-card refs.
-    )
   (when (and db schema)
     (doseq [ref-attr (ref-attrs-from-schema schema)
             :when (not (contains? ref-targets ref-attr))]
@@ -617,10 +612,8 @@
 (defn- schema-hints*
   [db]
   (let [q-fn d/q
-        ;; The :datahike.pg/* attrs may not yet be in the schema (bare
-        ;; conn without ensure-pg-schema!) — keep the query resilient
-        ;; to each attr being absent by using per-attr lookups instead
-        ;; of a single join.
+        ;; A bare connection may lack the :datahike.pg/* attrs installed
+        ;; during catalog admission. Per-attr lookups handle absent attrs.
         retired (retired-table-names db)
         rows (q-fn '{:find [?for-ident ?e]
                      :where [[?e :datahike.pg/for-ident ?for-ident]]}

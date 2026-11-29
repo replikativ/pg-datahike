@@ -80,7 +80,7 @@
             [datahike.pg.resolve :as pg-resolve])
   (:import [net.sf.jsqlparser.schema Column Table]
            [net.sf.jsqlparser.expression
-            Alias ArrayExpression Function LongValue DoubleValue StringValue NullValue
+            ArrayExpression Function LongValue DoubleValue StringValue NullValue
             BooleanValue Parenthesis NotExpression CaseExpression WhenClause
             SignedExpression CastExpression TimeKeyExpression JsonExpression
             ExtractExpression TrimFunction BinaryExpression
@@ -541,7 +541,7 @@
   (let [by-name (into {} (keep-indexed (fn [i nm]
                                          (when nm [(str/lower-case nm) i]))
                                        arg-names))
-        texts (mapv #(str "(" (str %) ")") arg-exprs)
+        texts (mapv #(str "(" % ")") arg-exprs)
         ;; Safe to write more than once: a literal or a bare column
         ;; reference. Anything else -- a function call, a subquery, an
         ;; arithmetic expression -- would be EVALUATED twice, which is
@@ -1111,10 +1111,11 @@
     (when type
       (:datahike.pg.object/oid (pgs/user-type-object db type)))))
 
-(defn enum-spec-for-exprs [ctx exprs]
+(defn enum-spec-for-exprs
   "Return the registry spec for the first enum-typed SQL expression. Public
    for statement lowering, which must use the same type recovery for ORDER BY
    and aggregates as predicate lowering does."
+  [ctx exprs]
   (when-let [enum-name (some #(enum-name-of-expr ctx %) exprs)]
     (some #(when (= enum-name (:name %)) %)
           (pgs/enum-types (:db ctx)))))
@@ -1734,7 +1735,7 @@
                   :else
                   (case op
                     :lock       (do (locks/advisory-lock! key sid xact? mode) "")
-                    :try-lock   (boolean (locks/advisory-lock-try! key sid xact? mode))
+                    :try-lock   (locks/advisory-lock-try! key sid xact? mode)
                     ;; PostgreSQL returns false AND warns when you did
                     ;; not hold the lock (lock.c's LockRelease ->
                     ;; `you don't own a lock of type %s`). We returned
@@ -1747,7 +1748,7 @@
                     ;; Datalog function, off this connection's thread,
                     ;; where the dynamic var is nil and the warning
                     ;; would be silently dropped.
-                    :unlock     (let [held? (boolean (locks/advisory-unlock! key sid mode))]
+                    :unlock     (let [held? (locks/advisory-unlock! key sid mode)]
                                   (when-not held?
                                     (params/notice!
                                      "WARNING"
@@ -3303,23 +3304,20 @@
                           (when (contains? dimension :lower)
                             {:path [i :lower] :expression (:lower dimension)}))
                         dimensions)))
-        bounds-typechecked
-        (doseq [{:keys [expression]} bounds
-                :when (instance? net.sf.jsqlparser.expression.Expression expression)]
-          (when (and (not (oid-infer/untyped-literal? expression))
-                     (not (pgs/assignment-cast-exists?
-                           (:db ctx) (source-oid ctx expression) types/oid-int4)))
-            (throw (ex-info "array subscript must have type integer"
-                            {:error :datatype-mismatch :sqlstate "42804"}))))
+        _ (doseq [{:keys [expression]} bounds
+                  :when (instance? net.sf.jsqlparser.expression.Expression expression)]
+            (when (and (not (oid-infer/untyped-literal? expression))
+                       (not (pgs/assignment-cast-exists?
+                             (:db ctx) (source-oid ctx expression) types/oid-int4)))
+              (throw (ex-info "array subscript must have type integer"
+                              {:error :datatype-mismatch :sqlstate "42804"}))))
         compiled-bounds
-        (do
-          bounds-typechecked
-          (mapv (fn [{:keys [expression] :as bound}]
-                  (assoc bound :form
-                         (if (instance? net.sf.jsqlparser.expression.Expression expression)
-                           (translate-deferred-form ctx #(translate-expr ctx expression))
-                           expression)))
-                bounds))
+        (mapv (fn [{:keys [expression] :as bound}]
+                (assoc bound :form
+                       (if (instance? net.sf.jsqlparser.expression.Expression expression)
+                         (translate-deferred-form ctx #(translate-expr ctx expression))
+                         expression)))
+              bounds)
         forms (into [base-form] (map :form) compiled-bounds)
         variables (vec (ctx/collect-vars forms))
         fn-param (symbol (str "?array-read-" (swap! (:var-counter ctx) inc)))
@@ -4842,7 +4840,6 @@
         any-ts? (or is-ts? is-date? is-time?)
         is-uuid? (= :uuid cast-cat)
         is-interval? (= :interval cast-cat)
-        is-interval? (= :interval cast-cat)
         is-bit? (or (= :bit cast-cat) (= :varbit cast-cat))
         is-array? (= :array cast-cat)
         is-vector? (= :vector cast-cat)
@@ -6251,26 +6248,25 @@
           rows (mapv (fn [branch]
                        (mapv #(set-ops/coerce-row (checked-row %) output-oids)
                              (run-subquery-leaf branch (or (:enriched-db p) db))))
-                     (:sub-results p))]
-      ;; Combined under SQL equality, as the server's own set-operation
-      ;; executor combines them -- this was `distinct` and `clojure.set`,
-      ;; so `'1 mon'::interval IN (SELECT '30 days' INTERSECT SELECT
-      ;; '1 mon')` was false. The surviving row is the first-seen one.
-      (let [key-of #(fns/row-value-key (checked-row %))
-            key-sets #(map (fn [r] (into #{} (map key-of) r)) %)
-            all-rows #(map checked-row (mapcat identity rows))
-            combined (case (:op p)
-                       :union-all (vec (all-rows))
-                       :union (fns/distinct-by-value (all-rows))
-                       :intersect (let [ks (key-sets (rest rows))]
-                                    (filterv (fn [r] (tick!) (every? #(contains? % (key-of r)) ks))
-                                             (fns/distinct-by-value (map checked-row (first rows)))))
-                       :except (let [ks (key-sets (rest rows))]
-                                 (filterv (fn [r] (tick!) (not-any? #(contains? % (key-of r)) ks))
-                                          (fns/distinct-by-value (map checked-row (first rows)))))
-                       (vec (all-rows)))
-            result (apply-subquery-order-limit combined p)]
-        result))
+                     (:sub-results p))
+          ;; Combined under SQL equality, as the server's own set-operation
+          ;; executor combines them -- this was `distinct` and `clojure.set`,
+          ;; so `'1 mon'::interval IN (SELECT '30 days' INTERSECT SELECT
+          ;; '1 mon')` was false. The surviving row is the first-seen one.
+          key-of #(fns/row-value-key (checked-row %))
+          key-sets #(map (fn [r] (into #{} (map key-of) r)) %)
+          all-rows #(map checked-row (mapcat identity rows))
+          combined (case (:op p)
+                     :union-all (vec (all-rows))
+                     :union (fns/distinct-by-value (all-rows))
+                     :intersect (let [ks (key-sets (rest rows))]
+                                  (filterv (fn [r] (tick!) (every? #(contains? % (key-of r)) ks))
+                                           (fns/distinct-by-value (map checked-row (first rows)))))
+                     :except (let [ks (key-sets (rest rows))]
+                               (filterv (fn [r] (tick!) (not-any? #(contains? % (key-of r)) ks))
+                                        (fns/distinct-by-value (map checked-row (first rows)))))
+                     (vec (all-rows)))]
+      (apply-subquery-order-limit combined p))
     (run-subquery-leaf p db)))
 
 (def ^:private row-op->sym
@@ -9728,31 +9724,28 @@
                (= "all" (str/lower-case (.getName ^Function right))))
         (let [^Function fn-expr right
               params (.getParameters fn-expr)
-              arr-expr (when params (first params))]
-          ;; The same element reader the other ANY/ALL paths use: this
-          ;; copy kept `'{1,2}'`'s elements as strings, so `<> ALL` over
-          ;; an integer column excluded nothing.
-          (let [array-elements (literal-array-elements ctx arr-expr left)]
-            (if array-elements
-              (let [col (translate-expr ctx left)
-                    elements array-elements
-                    non-null-vals (filterv some? elements)
-                    shared-vars (vec (sort-by str (ctx/collect-vars col)))
-                    guards (ctx/null-guard-clauses ctx [col])]
-                (cond
+              arr-expr (when params (first params))
+              ;; Use the same element reader as the other ANY/ALL paths so
+              ;; typed columns coerce the array elements before comparison.
+              array-elements (literal-array-elements ctx arr-expr left)]
+          (if array-elements
+            (let [col (translate-expr ctx left)
+                  non-null-vals (filterv some? array-elements)
+                  guards (ctx/null-guard-clauses ctx [col])]
+              (cond
                 ;; NOT IN with NULL in the list → always empty (SQL standard)
-                  (some nil? elements)
-                  [[(list 'not= col col)]]
+                (some nil? array-elements)
+                [[(list 'not= col col)]]
                 ;; NOT IN with empty list → all rows match
-                  (empty? non-null-vals)
-                  []
-                  :else
-                  (conj guards (list 'not [(list 'contains? (set non-null-vals) col)]))))
+                (empty? non-null-vals)
+                []
+                :else
+                (conj guards (list 'not [(list 'contains? (set non-null-vals) col)]))))
             ;; Runtime array expression: no literal list to build, so use the
             ;; value-position translation and collapse it at the qual.
-              (let [v (translate-predicate-expr ctx expr)
-                    v (if (seq? v) (ctx/materialize-arg! ctx v) v)]
-                [[(list 'true? v)]]))))
+            (let [v (translate-predicate-expr ctx expr)
+                  v (if (seq? v) (ctx/materialize-arg! ctx v) v)]
+              [[(list 'true? v)]])))
         (if (and (instance? Function right)
                  (= "any" (str/lower-case (.getName ^Function right))))
           (let [v (translate-predicate-expr ctx expr)
@@ -10357,10 +10350,6 @@
                       _ (when inner-where
                           (let [preds (translate-predicate inner-ctx inner-where)]
                             (swap! (:where-clauses inner-ctx) into preds)))
-                      ;; Collect inner-only patterns (patterns that reference inner entity vars)
-                      inner-evars (set (keep (fn [[k v]]
-                                               (when-not (contains? @(:entity-vars ctx) k) v))
-                                             @(:entity-vars inner-ctx)))
                       ;; All inner where clauses
                       inner-clauses (vec @(:where-clauses inner-ctx))
                       ;; Filter to only clauses that are NEW (not in outer ctx)
@@ -10585,73 +10574,72 @@
                       existing-value-corr-vars (set/intersection outer-col-vars all-inner-vars)
                       corr-vars (vec (set/union corr-value-vars
                                                 existing-value-corr-vars
-                                                entity-corr-vars))]
-                  (let [eval-uncorrelated
-                        (fn []
-                          ;; Inner has no reference to outer vars: just run
-                          ;; the inner query standalone and collapse to a
-                          ;; boolean WHERE contribution. [] means "no extra
-                          ;; constraint"; [[(not= 1 1)]] is an always-false
-                          ;; predicate that makes the outer row-set empty.
-                          (let [inner-sql (str sub-select)
-                                inner-parsed ((:parse-sql ctx) inner-sql schema db)
-                                _ (throw-subquery-error! inner-parsed)
-                                _ (params/require-execution! "WHERE EXISTS row production")
-                                inner-query (params/cancellable-query (:query inner-parsed))
-                                inner-in-args (:in-args inner-parsed)
-                                query-db (or (:enriched-db inner-parsed) db)
-                                inner-results (if (seq inner-in-args)
-                                                (apply d/q
-                                                       inner-query query-db inner-in-args)
-                                                (d/q
-                                                 inner-query query-db))
-                                has-results? (boolean (seq inner-results))]
-                            (if (if not-exists? (not has-results?) has-results?)
-                              []
-                              [[(list 'not= 1 1)]])))]
-                    (cond
-                      ;; No clauses produced (e.g. SELECT 1 FROM empty) →
-                      ;; treat as uncorrelated and evaluate inner standalone.
-                      (empty? optimized-clauses)
-                      (eval-uncorrelated)
-                      ;; Clauses but no correlation vars — the inner scans
-                      ;; don't share any var with the outer query. Merging
-                      ;; the scans as WHERE would create an accidental
-                      ;; Cartesian product (and trips a planner bug for
-                      ;; free-var scans). NOT-JOIN with empty var list is
-                      ;; also invalid in Datalog. Fall back to uncorrelated
-                      ;; evaluation — the inner is existential and boolean.
-                      (empty? corr-vars)
-                      (eval-uncorrelated)
-                      not-exists?
-                      ;; NOT EXISTS → not-join with correlation vars
-                      (let [wrapped (mapv (fn [c]
-                                            (if (and (seq? c) (not (vector? c)))
-                                              [c]
-                                              c))
-                                          optimized-clauses)]
-                        [(apply list 'not-join corr-vars wrapped)])
-                      :else
-                      ;; EXISTS → use inner patterns as additional where clauses
-                      optimized-clauses)))
+                                                entity-corr-vars))
+                      eval-uncorrelated
+                      (fn []
+                        ;; Inner has no reference to outer vars: just run
+                        ;; the inner query standalone and collapse to a
+                        ;; boolean WHERE contribution. [] means "no extra
+                        ;; constraint"; [[(not= 1 1)]] is an always-false
+                        ;; predicate that makes the outer row-set empty.
+                        (let [inner-sql (str sub-select)
+                              inner-parsed ((:parse-sql ctx) inner-sql schema db)
+                              _ (throw-subquery-error! inner-parsed)
+                              _ (params/require-execution! "WHERE EXISTS row production")
+                              inner-query (params/cancellable-query (:query inner-parsed))
+                              inner-in-args (:in-args inner-parsed)
+                              query-db (or (:enriched-db inner-parsed) db)
+                              inner-results (if (seq inner-in-args)
+                                              (apply d/q
+                                                     inner-query query-db inner-in-args)
+                                              (d/q
+                                               inner-query query-db))
+                              has-results? (boolean (seq inner-results))]
+                          (if (if not-exists? (not has-results?) has-results?)
+                            []
+                            [[(list 'not= 1 1)]])))]
+                  (cond
+                    ;; No clauses produced (e.g. SELECT 1 FROM empty) →
+                    ;; treat as uncorrelated and evaluate inner standalone.
+                    (empty? optimized-clauses)
+                    (eval-uncorrelated)
+                    ;; Clauses but no correlation vars — the inner scans
+                    ;; don't share any var with the outer query. Merging
+                    ;; the scans as WHERE would create an accidental
+                    ;; Cartesian product (and trips a planner bug for
+                    ;; free-var scans). NOT-JOIN with empty var list is
+                    ;; also invalid in Datalog. Fall back to uncorrelated
+                    ;; evaluation — the inner is existential and boolean.
+                    (empty? corr-vars)
+                    (eval-uncorrelated)
+                    not-exists?
+                    ;; NOT EXISTS → not-join with correlation vars
+                    (let [wrapped (mapv (fn [c]
+                                          (if (and (seq? c) (not (vector? c)))
+                                            [c]
+                                            c))
+                                        optimized-clauses)]
+                      [(apply list 'not-join corr-vars wrapped)])
+                    :else
+                    ;; EXISTS → use inner patterns as additional where clauses
+                    optimized-clauses))
                 ;; Not a PlainSelect — fall back to uncorrelated execution
-                (do
-                  (let [inner-sql (str sub-select)
-                        inner-parsed ((:parse-sql ctx) inner-sql schema db)
-                        _ (throw-subquery-error! inner-parsed)
-                        _ (params/require-execution! "WHERE EXISTS row production")
-                        inner-query (params/cancellable-query (:query inner-parsed))
-                        inner-in-args (:in-args inner-parsed)
-                        query-db (or (:enriched-db inner-parsed) db)
-                        inner-results (if (seq inner-in-args)
-                                        (apply d/q
-                                               inner-query query-db inner-in-args)
-                                        (d/q
-                                         inner-query query-db))
-                        has-results? (boolean (seq inner-results))]
-                    (if (if not-exists? (not has-results?) has-results?)
-                      []
-                      [[(list 'not= 1 1)]])))))
+                (let [inner-sql (str sub-select)
+                      inner-parsed ((:parse-sql ctx) inner-sql schema db)
+                      _ (throw-subquery-error! inner-parsed)
+                      _ (params/require-execution! "WHERE EXISTS row production")
+                      inner-query (params/cancellable-query (:query inner-parsed))
+                      inner-in-args (:in-args inner-parsed)
+                      query-db (or (:enriched-db inner-parsed) db)
+                      inner-results (if (seq inner-in-args)
+                                      (apply d/q
+                                             inner-query query-db inner-in-args)
+                                      (d/q
+                                       inner-query query-db))
+                      has-results? (boolean (seq inner-results))]
+                  (if (if not-exists? (not has-results?) has-results?)
+                    []
+                    [[(list 'not= 1 1)]]))))
             (catch Exception _ex
                 ;; Translation is side-effecting. Roll back every partial
                 ;; clause/input before reporting the unsupported shape;

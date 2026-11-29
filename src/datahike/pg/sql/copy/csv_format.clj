@@ -63,8 +63,7 @@
 
 (defn make-decoder
   "Build a fresh CSV decoder state."
-  [{:keys [delimiter null-marker quote escape header
-           force-not-null force-null columns]
+  [{:keys [delimiter null-marker quote escape header columns]
     :or {header :false}
     :as opts}]
   {:pre [(string? delimiter)  (= 1 (count delimiter))
@@ -139,7 +138,7 @@
      {:row-complete row state'}   — char consumed, row finished
    `eof?` true permits standalone CR to terminate (for finalize)."
   [state ^Character c next-c eof?]
-  (let [{:keys [opts state-mode]} state
+  (let [opts (:opts state)
         {:keys [^String delimiter ^String quote ^String escape]} opts
         delim-c   (.charAt delimiter 0)
         quote-c   (.charAt quote 0)
@@ -347,29 +346,29 @@
           s (.toString buf)
           ;; Reset the buffer (consume-rows builds a fresh one for any tail)
           _ (.setLength buf 0)
-          [d' rows eod?] (consume-rows decoder s false)]
-      ;; HEADER skip: if header was :true/:match and we haven't skipped
-      ;; yet, drop the first emitted row.
-      (let [{:keys [header columns]} (:opts d')
-            should-skip? (and (not (:header-skipped? d'))
-                              (#{:true :match} header)
-                              (seq rows))
-            ;; HEADER MATCH validation — first row's field values must
-            ;; equal :columns (case-insensitive).
-            header-mismatch (when (and should-skip? (= :match header))
-                              (let [hdr (mapv str/lower-case (first rows))
-                                    cols (mapv str/lower-case columns)]
-                                (when-not (= hdr cols)
-                                  {:expected cols :got hdr})))
-            _ (when header-mismatch
-                (throw (ex-info "COPY HEADER MATCH: column mismatch"
-                                {:error :bad-copy-format
-                                 :expected (:expected header-mismatch)
-                                 :got (:got header-mismatch)})))
-            rows' (if should-skip? (rest rows) rows)
-            d'' (cond-> d'
-                  should-skip? (assoc :header-skipped? true))]
-        [d'' (vec rows') (boolean eod?)]))))
+          [d' rows eod?] (consume-rows decoder s false)
+          ;; HEADER skip: if header was :true/:match and we haven't skipped
+          ;; yet, drop the first emitted row.
+          {:keys [header columns]} (:opts d')
+          should-skip? (and (not (:header-skipped? d'))
+                            (#{:true :match} header)
+                            (seq rows))
+          ;; HEADER MATCH validation — first row's field values must
+          ;; equal :columns (case-insensitive).
+          header-mismatch (when (and should-skip? (= :match header))
+                            (let [hdr (mapv str/lower-case (first rows))
+                                  cols (mapv str/lower-case columns)]
+                              (when-not (= hdr cols)
+                                {:expected cols :got hdr})))
+          _ (when header-mismatch
+              (throw (ex-info "COPY HEADER MATCH: column mismatch"
+                              {:error :bad-copy-format
+                               :expected (:expected header-mismatch)
+                               :got (:got header-mismatch)})))
+          rows' (if should-skip? (rest rows) rows)
+          d'' (cond-> d'
+                should-skip? (assoc :header-skipped? true))]
+      [d'' (vec rows') (boolean eod?)])))
 
 (defn decode-finalize
   "Emit any remaining rows. Returns [rows eod?]."

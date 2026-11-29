@@ -66,7 +66,7 @@
 
 (deftest preprocess-system-time-clause-before-order-by
   (testing "ORDER BY following the clause terminates the AS OF expression"
-    (let [{:keys [sql override]}
+    (let [{:keys [sql]}
           (temporal/preprocess
            "SELECT name FROM person FOR SYSTEM_TIME AS OF '2024-04-15' ORDER BY name")]
       (is (re-find #"ORDER BY name" sql))

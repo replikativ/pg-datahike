@@ -145,7 +145,7 @@
         (>= i n) -1
 
         ;; Quoted identifier ("foo") or string literal
-        (= (.charAt s i) \') (recur (long (skip-string-literal s i)))
+        (= (.charAt s i) \') (recur (skip-string-literal s i))
         (= (.charAt s i) \") (recur (long (loop [j (inc i)]
                                             (cond
                                               (>= j n) j
@@ -154,9 +154,9 @@
 
         ;; Comments
         (and (= (.charAt s i) \-) (< (inc i) n) (= (.charAt s (inc i)) \-))
-        (recur (long (skip-line-comment s i)))
+        (recur (skip-line-comment s i))
         (and (= (.charAt s i) \/) (< (inc i) n) (= (.charAt s (inc i)) \*))
-        (recur (long (skip-block-comment s i)))
+        (recur (skip-block-comment s i))
 
         (starts-keyword-at? s i "VALUES") (+ i 6)
         :else (recur (inc i))))))
@@ -255,7 +255,7 @@
   (let [n (.length s)
         sb (StringBuilder.)]
     (loop [j i first? true]
-      (let [j (long (skip-ws s j))]
+      (let [j (skip-ws s j)]
         (cond
           (>= j n) [(.toString sb) j]
           (= (.charAt s j) \)) [(.toString sb) (inc j)]
@@ -292,11 +292,11 @@
     (loop [i 0]
       (cond
         (>= i n) false
-        (= (.charAt s i) \') (recur (long (skip-string-literal s i)))
+        (= (.charAt s i) \') (recur (skip-string-literal s i))
         (and (= (.charAt s i) \-) (< (inc i) n) (= (.charAt s (inc i)) \-))
-        (recur (long (skip-line-comment s i)))
+        (recur (skip-line-comment s i))
         (and (= (.charAt s i) \/) (< (inc i) n) (= (.charAt s (inc i)) \*))
-        (recur (long (skip-block-comment s i)))
+        (recur (skip-block-comment s i))
         (and (starts-keyword-at? s i "ON")
              (let [j (skip-ws s (+ i 2))]
                (and (< j n) (starts-keyword-at? s j "CONFLICT"))))
@@ -328,7 +328,7 @@
           (let [n (.length sql)
                 sb (StringBuilder. ^String (subs sql 0 v-end))
                 lits (ArrayList.)]
-            (loop [i (long (skip-ws sql v-end)) first-row? true]
+            (loop [i (skip-ws sql v-end) first-row? true]
               (cond
                 (>= i n)
                 {:templated (.toString sb) :literals (vec lits)}
@@ -339,13 +339,13 @@
                       [row-content end] (template-values-row sql (inc i) lits)
                       _ (.append sb row-content)
                       _ (.append sb ")")
-                      j (long (skip-ws sql end))]
+                      j (skip-ws sql end)]
                   (cond
                     (>= j n)
                     {:templated (.toString sb) :literals (vec lits)}
 
                     (= (.charAt sql j) \,)
-                    (recur (long (skip-ws sql (inc j))) false)
+                    (recur (skip-ws sql (inc j)) false)
 
                   ;; Not a comma — anything else (RETURNING, ON CONFLICT,
                   ;; trailing `;`, whitespace+EOL, …) is the tail. Emit
@@ -608,7 +608,7 @@
                   (when (pos? (.size params))
                     {:sql (.toString sb) :params (vec params)
                      :param-oids (vec param-oids)}))
-              (let [{:keys [type text pos end] :as tok} (nth toks i)
+              (let [{:keys [type text pos end]} (nth toks i)
                     ;; $N placeholders already present → mixing ours in
                     ;; would renumber theirs; bail entirely.
                     bail? (= :param type)

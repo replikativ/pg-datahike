@@ -37,13 +37,9 @@
 
 (use-fixtures :each fixture)
 
-(defn- ^Connection jdbc []
+(defn- jdbc ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port* "/gen?user=x&password=x&sslmode=disable")))
-
-(defn- one [^Connection c sql]
-  (with-open [st (.createStatement c) rs (.executeQuery st sql)]
-    (when (.next rs) (.getString rs 1))))
 
 (defn- rows [^Connection c sql]
   (with-open [st (.createStatement c) rs (.executeQuery st sql)]
