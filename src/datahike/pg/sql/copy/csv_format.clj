@@ -154,7 +154,7 @@
         ;; the doubled-quote case.
         (and (= c escape-c)
              (some? next-c)
-             (or (= next-c escape-c) (= next-c quote-c)))
+             (or (= (char next-c) escape-c) (= (char next-c) quote-c)))
         (do (.append fb next-c)
             (assoc state :skip-next? true))
 

@@ -82,8 +82,8 @@
     (exec! c "ALTER TABLE task ALTER COLUMN tag SET DEFAULT 'identity'")
     (exec! c "INSERT INTO task (id) VALUES (2)")
     (with-open [payload (StringReader. "3\n")]
-      (is (= 1 (.copyIn (.getCopyAPI (.unwrap c PGConnection))
-                        "COPY task (id) FROM STDIN" payload))))
+      (let [^PGConnection pg-conn (.unwrap c PGConnection)]
+        (is (= 1 (.copyIn (.getCopyAPI pg-conn) "COPY task (id) FROM STDIN" payload)))))
     (exec! c "ALTER TABLE task ALTER COLUMN tag DROP DEFAULT")
     (exec! c "INSERT INTO task (id) VALUES (4)")
     (is (= [[1 7 "old identity"] [2 42 "identity"] [3 42 "identity"] [4 42 nil]]

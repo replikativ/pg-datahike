@@ -33,7 +33,7 @@
 
 (use-fixtures :each fixture)
 
-(defn- ex [h sql]
+(defn- ex [^datahike.pg.PgWireServer$QueryHandler h sql]
   (let [^PgWireServer$QueryResult r (.execute h sql)]
     {:err (.error r) :tag (.commandTag r)}))
 

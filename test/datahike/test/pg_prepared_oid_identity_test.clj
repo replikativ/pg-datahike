@@ -18,7 +18,7 @@
       (d/create-database cfg)
       (let [conn (d/connect cfg)
             srv (pg/start-server {"prepared_oids" conn} {:port 0 :host "127.0.0.1"})]
-        (try (binding [*port* (.getPort (:server srv)) *conn* conn] (f))
+        (try (binding [*port* (.getPort ^datahike.pg.PgWireServer (:server srv)) *conn* conn] (f))
              (finally (pg/stop-server srv) (d/release conn) (d/delete-database cfg)))))))
 
 (defn- connect ^Connection [mode]

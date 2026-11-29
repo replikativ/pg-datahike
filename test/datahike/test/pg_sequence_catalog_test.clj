@@ -24,7 +24,7 @@
             [datahike.pg.sql.ddl :as ddl])
   (:import [datahike.pg PgWireServer$QueryResult]))
 
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 (def ^:dynamic *conn* nil)
 
 (defn- fixture [f]
@@ -44,7 +44,7 @@
 
 (use-fixtures :each fixture)
 
-(defn- run [sql] (.execute *handler* sql))
+(defn- run ^PgWireServer$QueryResult [sql] (.execute *handler* sql))
 
 (defn- rows [sql]
   (let [^PgWireServer$QueryResult r (run sql)]

@@ -30,7 +30,7 @@
          :exec-args {:src-dirs ["java"]
                      :class-dir "target/classes"
                      :basis-args {:aliases [:build]}
-                     :javac-opts ["--release" "17"]}
+                     :javac-opts ["--release" "17" "-Xlint:all"]}
          :extra-deps {io.github.clojure/tools.build {:mvn/version "0.10.5"}}}
 
   ;; Unit tests — ns-based, run against the released Datahike dependency.

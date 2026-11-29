@@ -40,7 +40,7 @@
                    {:sales/region "east" :sales/amount  50.0}
                    {:sales/region "west" :sales/amount 300.0}
                    {:sales/region "west" :sales/amount 400.0}])
-      (let [{:keys [server]} (pg/start-server {"groupby" conn} {:port 0})]
+      (let [{:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"groupby" conn} {:port 0})]
         (try
           (binding [*conn* conn *port* (.getPort server)]
             (f))

@@ -445,7 +445,7 @@
 
 (defn- line-contain-point? [l p]
   (let [[a b c] (coords l) [x y] (pt-of p)]
-    (<= (Math/abs (+ (* a x) (* b y) c)) epsilon)))
+    (<= (Math/abs (double (+ (* a x) (* b y) c))) epsilon)))
 
 (defn- lseg-contain-point? [l p]
   (let [[x1 y1 x2 y2] (lseg-of l) [x y] (pt-of p)]

@@ -298,7 +298,7 @@
                         acc'' (if (and inject close-paren-pos)
                                 (conj acc' [close-paren-pos close-paren-pos inject])
                                 acc')]
-                    (recur end-idx acc'')))))))))))
+                    (recur (long end-idx) acc'')))))))))))
 
 (def unnamed-check-sentinel
   "Injected by `alter-add-check-rule`; recognised as \"no name given\"."
@@ -408,7 +408,7 @@
                                                       " only MATCH SIMPLE is"
                                                       " implemented for a"
                                                       " multi-column key")})))
-                      (recur (+ after-cols-idx 2)
+                      (recur (+ (long after-cols-idx) 2)
                              (conj acc [(:pos (nth toks after-cols-idx))
                                         (:end (nth toks (inc after-cols-idx)))
                                         " "])))))))))))))
@@ -677,7 +677,7 @@
                                   (let [x (nth toks (inc inner-end-idx) nil)]
                                     (when (punct? x ")") x)))]
                   (if outer-end
-                    (recur (+ inner-end-idx 2)
+                    (recur (+ (long inner-end-idx) 2)
                            (conj acc [(:end t) (:end t) "db_id bigint, "]))
                     (recur (inc i) acc)))
                 (recur (inc i) acc)))))))))
@@ -1120,7 +1120,7 @@
                     (recur (inc i) acc)
                     (let [open-pos  (:pos t1)
                           close-end (:end (nth toks close-idx))]
-                      (recur (inc close-idx)
+                      (recur (inc (long close-idx))
                              (-> acc
                                  (conj [open-pos open-pos "("])
                                  (conj [close-end close-end ")"]))))))

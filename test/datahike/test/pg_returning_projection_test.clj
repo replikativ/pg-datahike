@@ -7,7 +7,7 @@
             [datahike.pg.sql.fns :as fns])
   (:import [datahike.pg PgWireServer$QueryResult]))
 
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 
 (defn- fixture [f]
   (let [cfg {:store {:backend :memory :id (java.util.UUID/randomUUID)}
@@ -23,7 +23,7 @@
 
 (use-fixtures :each fixture)
 
-(defn- run [sql]
+(defn- run ^PgWireServer$QueryResult [sql]
   (.execute *handler* sql))
 
 (defn- rows [sql]

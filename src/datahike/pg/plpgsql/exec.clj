@@ -262,7 +262,7 @@
   (let [run (:handler st)
         sql (with-transition-ctes st sql)
         [sql' values oids] (parameterise st sql)
-        result (run sql' values oids)]
+        ^PgWireServer$QueryResult result (run sql' values oids)]
     (when (.error result)
       (throw (ex-info (.error result)
                       {:sqlstate (or (.sqlstate result) "XX000")

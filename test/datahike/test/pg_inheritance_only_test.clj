@@ -37,7 +37,7 @@
 (defn- rows [^PgWireServer$QueryResult r]
   (when-not (.error r) (mapv vec (.rows r))))
 
-(defn- ok! [h sql]
+(defn- ok! ^PgWireServer$QueryResult [h sql]
   (let [r (exec h sql)]
     (is (nil? (.error r)) (str sql " => " (some-> (.error r) str)))
     r))

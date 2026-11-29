@@ -85,7 +85,7 @@
           names (conj names part)]
       (cond
         (= end (count s)) names
-        (= \. (nth s end)) (recur (inc end) names)
+        (= \. (nth s end)) (recur (inc (long end)) names)
         :else (fail! "42602" "invalid name syntax")))))
 
 (defn- numeric-oid [s]
@@ -120,7 +120,7 @@
     (if (some #{11} explicit) explicit (into [11] explicit))))
 
 (defn- namespace-name [db oid]
-  (or (case oid 11 "pg_catalog" 2200 "public" nil)
+  (or (condp = oid 11 "pg_catalog" 2200 "public" nil)
       (when db (:datahike.pg.object/name (objects/namespace-by-oid db oid)))))
 
 (defn relation-object-descriptor
@@ -308,17 +308,18 @@
     ["minute" "to" "second"]})
 
 (defn- closed-quote? [^String text quote start backslash?]
-  (loop [i (inc start)]
-    (if (>= i (.length text))
-      false
-      (let [c (.charAt text i)]
-        (cond
-          (and backslash? (= c \\)) (recur (+ i 2))
-          (= c quote)
-          (if (and (< (inc i) (.length text)) (= quote (.charAt text (inc i))))
-            (recur (+ i 2))
-            (= (inc i) (.length text)))
-          :else (recur (inc i)))))))
+  (let [quote (char quote)]
+    (loop [i (inc start)]
+      (if (>= i (.length text))
+        false
+        (let [c (.charAt text i)]
+          (cond
+            (and backslash? (= c \\)) (recur (+ i 2))
+            (= c quote)
+            (if (and (< (inc i) (.length text)) (= quote (.charAt text (inc i))))
+              (recur (+ i 2))
+              (= (inc i) (.length text)))
+            :else (recur (inc i))))))))
 
 (defn- closed-comment? [^String text]
   (loop [i 2 depth 1]
@@ -700,7 +701,7 @@
     (let [ns-oid (objects/object-namespace-oid *db* t)
           name (:datahike.pg.object/name t)
           builtin-oid (:oid (catalog/type-by-name name))
-          path (search-path *db*)
+          ^java.util.List path (search-path *db*)
           shadowed? (and builtin-oid (< (.indexOf path 11) (.indexOf path ns-oid)))]
       (str (when (or shadowed? (not (some #{ns-oid} path)))
              (str (quote-ident (namespace-name *db* ns-oid)) "."))

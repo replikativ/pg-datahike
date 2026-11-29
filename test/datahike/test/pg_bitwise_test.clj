@@ -38,7 +38,7 @@
 (def oid-float8 701)
 (def oid-bit 1560)
 
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 
 (defn- fixture [f]
   (pg/reset-lock-registry!)

@@ -9,7 +9,7 @@
             [datahike.pg.types :as types])
   (:import [datahike.pg PgWireServer$QueryResult]))
 
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 
 (defn- fixture [f]
   (pg/reset-lock-registry!)
@@ -27,7 +27,7 @@
 
 (use-fixtures :each fixture)
 
-(defn- result [sql] (.execute *handler* sql))
+(defn- result ^PgWireServer$QueryResult [sql] (.execute *handler* sql))
 
 (defn- rows [sql]
   (mapv vec (.-rows ^PgWireServer$QueryResult (result sql))))

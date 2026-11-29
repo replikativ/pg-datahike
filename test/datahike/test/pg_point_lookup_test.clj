@@ -11,7 +11,8 @@
             [datahike.pg.server :as pg]
             [datahike.pg.sql.fns :as fns]
             [datahike.pg.sql.params :as params]
-            [datahike.pg.types :as types]))
+            [datahike.pg.types :as types])
+  (:import [datahike.pg PgWireServer$QueryHandler PgWireServer$QueryResult]))
 
 (defn- with-handler [f]
   (let [cfg {:store {:backend :memory :id (java.util.UUID/randomUUID)}
@@ -39,7 +40,7 @@
         (d/release conn)
         (d/delete-database cfg)))))
 
-(defn- prepared-result [handler parsed value]
+(defn- prepared-result ^PgWireServer$QueryResult [^PgWireServer$QueryHandler handler parsed value]
   (let [bound (object-array 2)]
     (aset bound 1 value)
     (.executePrepared handler parsed bound)))
@@ -51,7 +52,7 @@
 
 (deftest prepared-unique-equality-is-a-direct-seek-shape
   (with-handler
-    (fn [handler]
+    (fn [^PgWireServer$QueryHandler handler]
       (let [parsed (.parse handler
                            "SELECT balance FROM point_lookup WHERE id = $1"
                            (int-array [1700]))
@@ -88,7 +89,7 @@
 
 (deftest each-storage-type-gets-its-own-coerced-input
   (with-handler
-    (fn [handler]
+    (fn [^PgWireServer$QueryHandler handler]
       (let [parsed (.parse handler
                            (str "SELECT id FROM point_lookup "
                                 "WHERE id = $1 AND f = $1")
@@ -101,7 +102,7 @@
 
 (deftest float-to-exact-comparison-stays-on-the-predicate-path
   (with-handler
-    (fn [handler]
+    (fn [^PgWireServer$QueryHandler handler]
       (let [parsed (.parse handler
                            "SELECT balance FROM point_lookup WHERE id = $1"
                            (int-array [701]))]
@@ -113,7 +114,7 @@
 
 (deftest prepared-numeric-specials-use-their-storage-keys
   (with-handler
-    (fn [handler]
+    (fn [^PgWireServer$QueryHandler handler]
       (is (nil? (.error (.execute handler
                                   "CREATE TABLE numeric_point(id int PRIMARY KEY, v numeric UNIQUE)"))))
       (is (nil? (.error (.execute handler
@@ -130,7 +131,7 @@
 
 (deftest numeric-to-float-comparisons-decline-unsound-seeks
   (with-handler
-    (fn [handler]
+    (fn [^PgWireServer$QueryHandler handler]
       (is (nil? (.error (.execute handler
                                   "CREATE TABLE float_special(id int PRIMARY KEY, f float8)"))))
       (is (nil? (.error (.execute handler
@@ -147,7 +148,7 @@
 
 (deftest encoded-string-types-decline-direct-seeks
   (with-handler
-    (fn [handler]
+    (fn [^PgWireServer$QueryHandler handler]
       (is (nil? (.error (.execute handler
                                   "CREATE TABLE json_seek(id int PRIMARY KEY, j jsonb)"))))
       (is (nil? (.error (.execute handler
@@ -194,7 +195,7 @@
 
 (deftest non-unique-equality-keeps-sql-bag-semantics
   (with-handler
-    (fn [handler]
+    (fn [^PgWireServer$QueryHandler handler]
       (let [parsed (.parse handler
                            "SELECT balance FROM point_lookup WHERE balance = $1"
                            (int-array [23]))]
@@ -205,7 +206,7 @@
 
 (deftest unique-cardinality-proof-stays-within-its-sound-boundary
   (with-handler
-    (fn [handler]
+    (fn [^PgWireServer$QueryHandler handler]
       (doseq [sql ["SELECT balance FROM point_lookup WHERE id = $1 OR balance = 300"
                    "SELECT balance FROM point_lookup WHERE NOT (id = $1)"]]
         (let [parsed (.parse handler sql (int-array [20]))]

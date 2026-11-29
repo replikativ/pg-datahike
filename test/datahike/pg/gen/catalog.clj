@@ -36,7 +36,7 @@
         (let [c (.charAt text i)]
           (cond
             (= c \#) (let [e (str/index-of text "\n" i)]
-                       (recur (if e (inc e) n) row rows))
+                       (recur (long (if e (inc e) n)) row rows))
             (= c \{) (recur (inc i) {} rows)
             (= c \}) (recur (inc i) nil (conj! rows row))
             (and row (Character/isLetter c))
@@ -52,7 +52,7 @@
                               (= ch \\) (do (.append sb (.charAt text (inc j))) (recur (+ j 2)))
                               (= ch \') (inc j)
                               :else (do (.append sb ch) (recur (inc j))))))]
-                (recur end (assoc row k (str sb)) rows)))
+                (recur (long end) (assoc row k (str sb)) rows)))
             :else (recur (inc i) row rows)))))))
 
 (defn- read-dat [src table]

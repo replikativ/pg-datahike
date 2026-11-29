@@ -16,7 +16,8 @@
             [datahike.pg.server :as pg]
             [datahike.pg.sql.stmt :as stmt]
             [datahike.query.resource :as resource])
-  (:import [net.sf.jsqlparser.parser CCJSqlParserUtil]))
+  (:import [datahike.pg PgWireServer$QueryHandler]
+           [net.sf.jsqlparser.parser CCJSqlParserUtil]))
 
 (defn- with-n-rows [n f]
   (let [cfg {:store {:backend :memory :id (java.util.UUID/randomUUID)} :max-string-length 0
@@ -71,7 +72,7 @@
 
 (deftest self-join-scales-linearly
   (with-n-rows 4000
-    (fn [_ h]
+    (fn [_ ^PgWireServer$QueryHandler h]
       (let [t0 (System/nanoTime)
             r (.execute h "SELECT count(*) FROM sj a JOIN sj b ON a.id = b.id")
             ms (/ (- (System/nanoTime) t0) 1e6)]
@@ -82,7 +83,7 @@
 
 (deftest disjunctive-self-join-uses-integer-keys
   (with-n-rows 220
-    (fn [conn h]
+    (fn [conn ^PgWireServer$QueryHandler h]
       (let [sql (str "SELECT count(*) FROM sj a, sj b WHERE "
                      "b.grp = a.grp OR b.grp = a.id OR b.id = a.grp")
             db (d/db conn)
@@ -105,7 +106,7 @@
 
 (deftest disjunctive-equality-keeps-row-pairs-and-excludes-null-matches
   (with-n-rows 4
-    (fn [_ h]
+    (fn [_ ^PgWireServer$QueryHandler h]
       (is (nil? (.error (.execute h "INSERT INTO sj VALUES (1,NULL), (1,NULL), (99,NULL), (20,2)"))))
       (let [r (.execute h (str "SELECT a.id,b.id FROM sj a CROSS JOIN sj b WHERE "
                                "a.id=b.id OR a.id=b.grp OR a.grp=b.id"))]

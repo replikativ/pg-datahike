@@ -50,7 +50,7 @@
                   [{:person/id 1 :person/name "Alice"   :person/company [:company/id 1]}
                    {:person/id 2 :person/name "Bob"     :person/company [:company/id 1]}
                    {:person/id 3 :person/name "Charlie" :person/company [:company/id 2]}])
-      (let [{:keys [server]} (pg/start-server {"fk" conn} {:port 0})]
+      (let [{:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"fk" conn} {:port 0})]
         (try
           (binding [*conn* conn *port* (.getPort server)]
             (f))

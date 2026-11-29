@@ -126,7 +126,7 @@
     (let [e (ex-info "dup" {:error :transact/unique
                             :attribute :person/nick
                             :datom [nil :person/nick "alice"]})
-          [_ _ fields] (errors/classify-exception e)]
+          [_ _ ^java.util.Map fields] (errors/classify-exception e)]
       (is (= "person_nick_key" (.get fields "n")))
       (is (= "person" (.get fields "t")))
       (is (= "nick"   (.get fields "c")))
@@ -138,7 +138,7 @@
                       :attribute :t/age
                       :value "notanumber"
                       :schema {:db/valueType :db.type/long}})
-          [_ _ fields] (errors/classify-exception e)]
+          [_ _ ^java.util.Map fields] (errors/classify-exception e)]
       (is (= "t" (.get fields "t")))
       (is (= "age" (.get fields "c")))
       (is (= "long" (.get fields "d"))))))
@@ -151,7 +151,7 @@
   (testing "{:error :undefined-column :table … :column …} produces a PG-shaped message + 42703"
     (let [e (ex-info "internal: column resolution failed"
                      {:error :undefined-column :table "employee" :column "dept_id"})
-          [code msg fields] (errors/classify-exception e)]
+          [code msg ^java.util.Map fields] (errors/classify-exception e)]
       (is (= "42703" code))
       (is (= "column \"dept_id\" of relation \"employee\" does not exist" msg))
       (is (= "employee" (.get fields "t")))
@@ -180,7 +180,7 @@
                         :table "person" :column "email"
                         :constraint "person_email_key"
                         :value "alice@example.com"})
-        [code msg fields] (errors/classify-exception e)]
+        [code msg ^java.util.Map fields] (errors/classify-exception e)]
     (is (= "23505" code))
     (is (re-find #"duplicate key value violates unique constraint \"person_email_key\"" msg))
     (is (= "person_email_key" (.get fields "n")))))
@@ -193,7 +193,7 @@
 
 (deftest test-division-by-zero-category
   (testing ":division-by-zero → 22012 with PG's exact message"
-    (let [e (errors/pg-error :division-by-zero {})
+    (let [^Exception e (errors/pg-error :division-by-zero {})
           [code msg _] (errors/classify-exception e)]
       (is (= "22012" code))
       (is (= "division by zero" msg))
@@ -266,7 +266,7 @@
   (testing "Datahike's `Bad entity attribute …` for an unknown attr → 42703 with PG vocabulary"
     (let [e (ex-info "Bad entity attribute :employee/dept_id at {:db/id 47, :employee/dept_id 1}, not defined in current schema"
                      {:error :transact/schema})
-          [code msg fields] (errors/classify-exception e)]
+          [code msg ^java.util.Map fields] (errors/classify-exception e)]
       (is (= "42703" code))
       (is (= "column \"dept_id\" of relation \"employee\" does not exist" msg))
       (is (= "employee" (.get fields "t")))

@@ -54,7 +54,7 @@
 
             :else
             (if-let [{:keys [size] :as token} (token-at picture i)]
-              (recur (+ i size) quoted? (conj nodes (dissoc token :size)))
+              (recur (+ i (long size)) quoted? (conj nodes (dissoc token :size)))
               (recur (inc i) quoted? (conj nodes {:kind :literal :text (str ch)})))))))))
 
 (defn- picture-error
@@ -76,7 +76,7 @@
     (loop [n (long n) pairs roman-pairs out (StringBuilder.)]
       (if-let [[value letters] (first pairs)]
         (if (>= n value)
-          (do (.append out ^String letters) (recur (- n value) pairs out))
+          (do (.append out ^String letters) (recur (- n (long value)) pairs out))
           (recur n (next pairs) out))
         (str out)))))
 
@@ -90,7 +90,7 @@
                     total
                     (if-let [[v letters] (some #(when (str/starts-with? s (second %)) %)
                                                pairs)]
-                      (recur (subs s (count letters)) pairs (+ total v))
+                      (recur (subs s (count letters)) pairs (+ total (long v)))
                       (roman-error "invalid Roman numeral"))))]
       (when (not= upper (int->roman value)) (roman-error "invalid Roman numeral"))
       value)))
@@ -116,7 +116,7 @@
   (let [n (Math/abs (long n))
         suffix (if (<= 11 (mod n 100) 13)
                  "TH"
-                 (case (mod n 10) 1 "ST" 2 "ND" 3 "RD" "TH"))]
+                 (case (long (mod n 10)) 1 "ST" 2 "ND" 3 "RD" "TH"))]
     (if lower? (str/lower-case suffix) suffix)))
 
 (defn- analyze [nodes]
@@ -148,10 +148,10 @@
         a (.abs value)
         exponent (if (zero? (.signum a)) 0 (dec (- (.precision a) (.scale a))))
         mantissa (if (zero? (.signum a)) java.math.BigDecimal/ZERO (.movePointLeft a exponent))
-        mantissa (.setScale mantissa decimals java.math.RoundingMode/HALF_UP)
-        [mantissa exponent] (if (>= (.compareTo mantissa java.math.BigDecimal/TEN) 0)
-                              [(.movePointLeft mantissa 1) (inc exponent)]
-                              [mantissa exponent])
+        mantissa (.setScale mantissa (int decimals) java.math.RoundingMode/HALF_UP)
+        [^java.math.BigDecimal mantissa exponent] (if (>= (.compareTo mantissa java.math.BigDecimal/TEN) 0)
+                                                    [(.movePointLeft mantissa 1) (inc exponent)]
+                                                    [mantissa exponent])
         exp-sign (if (neg? exponent) "-" "+")
         exp-digits (format "%02d" (Math/abs (long exponent)))]
     (str (if negative? "-" " ") (.toPlainString mantissa) "e" exp-sign exp-digits)))
@@ -256,7 +256,7 @@
                                                  (.movePointRight absolute scale-digits)
                                                  absolute)
                   decimals (if decimal-idx scale-digits 0)
-                  ^java.math.BigDecimal rounded (.setScale scaled decimals
+                  ^java.math.BigDecimal rounded (.setScale scaled (int decimals)
                                                            java.math.RoundingMode/HALF_UP)
                   plain (.toPlainString rounded)
                   [integer fraction] (let [[a b] (str/split plain #"\." 2)] [a (or b "")])
@@ -459,12 +459,12 @@
                       (empty? cleaned) "0"
                       (str/starts-with? cleaned ".") (str "0" cleaned)
                       :else cleaned)
-            value (try (java.math.BigDecimal. cleaned)
-                       (catch NumberFormatException _
-                         (throw (errors/pg-error :invalid-text-representation
-                                                 {:type "numeric" :value input}))))
-            value (if scale-idx
-                    (.setScale (.movePointLeft value (count post-indexes)) 18
-                               java.math.RoundingMode/UNNECESSARY)
-                    value)]
+            ^java.math.BigDecimal value (try (java.math.BigDecimal. ^String cleaned)
+                                             (catch NumberFormatException _
+                                               (throw (errors/pg-error :invalid-text-representation
+                                                                       {:type "numeric" :value input}))))
+            ^java.math.BigDecimal value (if scale-idx
+                                          (.setScale (.movePointLeft value (count post-indexes)) 18
+                                                     java.math.RoundingMode/UNNECESSARY)
+                                          value)]
         (if negative? (.negate value) value)))))

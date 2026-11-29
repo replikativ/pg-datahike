@@ -34,7 +34,7 @@
              :max-string-length 0 :schema-flexibility :write :keep-history? false}]
     (d/create-database cfg)
     (let [conn (d/connect cfg)
-          {:keys [server]} (pg/start-server {"cur" conn} {:port 0})]
+          {:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"cur" conn} {:port 0})]
       (try (binding [*port* (.getPort server)] (f))
            (finally (.stop server) (d/release conn) (d/delete-database cfg))))))
 
@@ -224,8 +224,8 @@
       (update! c "BEGIN")
       (update! c "DECLARE c NO SCROLL CURSOR FOR SELECT g FROM ct ORDER BY g")
       (is (= [1 2] (rows c "FETCH 2 FROM c")))
-      (let [e (try (rows c "FETCH PRIOR FROM c") nil
-                   (catch SQLException e e))]
+      (let [^SQLException e (try (rows c "FETCH PRIOR FROM c") nil
+                                 (catch SQLException e e))]
         (is (= "55000" (some-> e .getSQLState))))
       (update! c "ROLLBACK"))
     (testing "a SCROLL cursor goes back over the rows it has read"

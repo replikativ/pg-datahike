@@ -20,7 +20,7 @@
              :keep-history? false}]
     (d/create-database cfg)
     (let [conn (d/connect cfg)
-          {:keys [server]} (pg/start-server {"case" conn} {:port 0})]
+          {:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"case" conn} {:port 0})]
       (try
         (binding [*port* (.getPort server)] (f))
         (finally
@@ -46,7 +46,7 @@
     (let [n (.. rs getMetaData getColumnCount)]
       (loop [acc []]
         (if (.next rs)
-          (recur (conj acc (mapv #(.getString rs %) (range 1 (inc n)))))
+          (recur (conj acc (mapv #(.getString rs (int %)) (range 1 (inc n)))))
           acc)))))
 
 (defn- bag [^Connection c sql]

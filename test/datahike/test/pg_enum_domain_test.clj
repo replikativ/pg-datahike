@@ -181,19 +181,19 @@
   (with-open [c (DriverManager/getConnection (jdbc-url *port*))]
     (exec! c "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy')")
     (is (= [["happy"]] (mapv vec (query-rows c "SELECT 'happy'::mood"))))
-    (let [raised (try
-                   (query-rows c "SELECT 'angry'::mood")
-                   nil
-                   (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException raised (try
+                                          (query-rows c "SELECT 'angry'::mood")
+                                          nil
+                                          (catch java.sql.SQLException e e))]
       (is (= "22P02" (some-> raised .getSQLState)))
       (is (re-find #"invalid input value for enum mood"
                    (or (some-> raised .getMessage) ""))))
     (exec! c "CREATE TABLE enum_cast_source (v text)")
     (exec! c "INSERT INTO enum_cast_source VALUES ('happy'), ('angry')")
-    (let [raised (try
-                   (query-rows c "SELECT v::mood FROM enum_cast_source")
-                   nil
-                   (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException raised (try
+                                          (query-rows c "SELECT v::mood FROM enum_cast_source")
+                                          nil
+                                          (catch java.sql.SQLException e e))]
       (is (= "22P02" (some-> raised .getSQLState))))))
 
 (deftest enum-input-validation-uses-the-registry
@@ -247,7 +247,7 @@
             [["ALTER TYPE mood ADD VALUE 'sad'" "42710"]
              ["ALTER TYPE mood ADD VALUE 'ok' AFTER 'missing'" "22023"]
              ["ALTER TYPE mood RENAME VALUE 'missing' TO 'ok'" "22023"]]]
-      (let [raised (try (exec! c sql) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException raised (try (exec! c sql) nil (catch java.sql.SQLException e e))]
         (is (= state (some-> raised .getSQLState)))))
     (.setAutoCommit c false)
     (exec! c "ALTER TYPE mood ADD VALUE 'ok' BEFORE 'happy'")
@@ -267,7 +267,7 @@
     (doseq [sql ["SELECT 'ok'::mood" "SELECT enum_last(NULL::mood)"
                  "SELECT enum_range(NULL::mood)"]]
       (exec! c "SAVEPOINT before_unsafe")
-      (let [raised (try (query-rows c sql) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException raised (try (query-rows c sql) nil (catch java.sql.SQLException e e))]
         (is (= "55P04" (some-> raised .getSQLState)))
         (is (str/includes? (or (some-> raised .getMessage) "")
                            "must be committed before they can be used")))
@@ -348,7 +348,7 @@
              ["SELECT coalesce(state, 'wrong') FROM enum_input" "22P02"]
              ["SELECT CASE WHEN state IS NULL THEN 'wrong' ELSE state END FROM enum_input" "22P02"]
              ["CREATE TABLE invalid_enum_copy AS SELECT coalesce(state, 'wrong') AS state FROM enum_input" "22P02"]]]
-      (let [error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
         (is (= state (some-> error .getSQLState)) sql)))
     (is (empty? (query-rows c "SELECT quantity FROM numeric_output")))
     (is (= [[nil]] (query-rows c "SELECT to_regclass('invalid_enum_copy')")))
@@ -404,12 +404,12 @@
     (exec! c "INSERT INTO enum_child VALUES ('red')")
     (doseq [sql ["INSERT INTO enum_child VALUES ('blue')"
                  "DELETE FROM enum_parent"]]
-      (let [raised (try (exec! c sql) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException raised (try (exec! c sql) nil (catch java.sql.SQLException e e))]
         (is (= "23503" (some-> raised .getSQLState)))))
-    (let [raised (try
-                   (exec! c "CREATE TABLE enum_bogus (parent bogus REFERENCES enum_parent)")
-                   nil
-                   (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException raised (try
+                                          (exec! c "CREATE TABLE enum_bogus (parent bogus REFERENCES enum_parent)")
+                                          nil
+                                          (catch java.sql.SQLException e e))]
       (is (= "42804" (some-> raised .getSQLState)))
       (is (str/includes? (some-> raised .getMessage)
                          "cannot be implemented")))))
@@ -425,8 +425,8 @@
            (mapv vec
                  (query-rows
                   c "SELECT count(*) FROM pg_enum WHERE enumtypid = 'feeling'::regtype"))))
-    (let [raised (try (exec! c "DROP TYPE feeling") nil
-                      (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException raised (try (exec! c "DROP TYPE feeling") nil
+                                             (catch java.sql.SQLException e e))]
       (is (= "2BP01" (some-> raised .getSQLState))))
     (exec! c "DROP TABLE enum_lifecycle")
     (exec! c "DROP TYPE feeling")
@@ -440,7 +440,7 @@
             [["CREATE TYPE duplicate_mood AS ENUM ('sad', 'ok', 'sad')" "42710"]
              [(str "CREATE TYPE long_mood AS ENUM ('" (apply str (repeat 64 "x")) "')")
               "42622"]]]
-      (let [raised (try (exec! c sql) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException raised (try (exec! c sql) nil (catch java.sql.SQLException e e))]
         (is (= state (some-> raised .getSQLState)))))))
 
 ;; ============================================================================
@@ -472,7 +472,7 @@
              ["CHECK (VALUE > 0) NO INHERIT" "42P17"]
              ["CHECK (VALUE > 0) DEFERRABLE" "0A000"]]]
       (let [sql (str "CREATE DOMAIN rejected_domain AS integer " clause)
-            error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
+            ^java.sql.SQLException error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
         (is (= state (some-> error .getSQLState)) sql)))
     (is (empty? (query-rows c "SELECT typname FROM pg_type WHERE typname = 'rejected_domain'")))
     (is (false? (exec! c "CREATE DOMAIN rejected_domain AS integer DEFAULT NULL CHECK (VALUE > 0)")))))
@@ -490,7 +490,7 @@
             [["INSERT INTO domain_arrays (items) VALUES ('{-1,2}')" "23514"]
              ["SELECT '{-1,2}'::int_list" "23514"]
              ["INSERT INTO domain_arrays (labels) VALUES ('{{oversize}}')" "22001"]]]
-      (let [error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
         (is (= state (some-> error .getSQLState)) sql)))))
 
 (deftest domain-typmods-survive-casts-writes-and-dump
@@ -509,7 +509,7 @@
            (query-rows c "SELECT amount::text, label, labels[2] FROM domain_modifiers")))
     (doseq [sql ["UPDATE domain_modifiers SET label = 'oversize'"
                  "UPDATE domain_modifiers SET labels = '{oversize}'"]]
-      (let [error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
         (is (= "22001" (some-> error .getSQLState)) sql)))
     (is (str/includes? (dump/dump-to-string *conn*)
                        "CREATE DOMAIN \"dollars\" AS numeric(8, 2);"))))
@@ -521,7 +521,7 @@
                           ["integer COLLATE \"C\"" "42804"]
                           ["numeric(0, 3)" "22023"]]]
       (let [sql (str "CREATE DOMAIN tested_base AS " base)
-            error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
+            ^java.sql.SQLException error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
         (is (= state (some-> error .getSQLState)) sql)))
     (is (= [[nil]] (query-rows c "SELECT to_regtype('tested_base')")))
     (exec! c "CREATE DOMAIN tested_base AS pg_catalog.int4 CHECK (VALUE > 0)")
@@ -552,7 +552,7 @@
              ["INSERT INTO domain_levels VALUES (NULL)" "23502" nil]
              ["DROP DOMAIN base_level" "2BP01" nil]
              ["DROP DOMAIN base_level CASCADE" "0A000" nil]]]
-      (let [error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
         (is (= state (some-> error .getSQLState)) sql)
         (when constraint
           (is (str/includes? (or (some-> error .getMessage) "") constraint) sql))))
@@ -578,7 +578,7 @@
              ["SELECT NULL::camel_child" "23502"]
              ["DROP DOMAIN missing_schema.int4 CASCADE" "3F000"]
              ["DROP DOMAIN public.int4 CASCADE" "0A000"]]]
-      (let [error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
         (is (= state (some-> error .getSQLState)) sql)))
     (exec! c "DROP DOMAIN IF EXISTS missing_schema.int4 CASCADE")
     (is (= [[true]] (query-rows c "SELECT to_regtype('actual_child') IS NOT NULL")))
@@ -599,7 +599,7 @@
             [["DROP TYPE base_pair" "2BP01"]
              ["DROP TYPE unrelated_schema.base_pair CASCADE" "42704"]
              ["DROP TYPE base_pair CASCADE" "0A000"]]]
-      (let [error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
         (is (= state (some-> error .getSQLState)) sql)))
     (is (= [["base_pair"] ["leaf_pair"] ["pair_domain"]]
            (query-rows c (str "SELECT typname FROM pg_type WHERE typname IN "
@@ -625,7 +625,7 @@
             [["DROP DOMAIN parent_type CASCADE unexpected" "42601"]
              ["DROP DOMAIN child_type" "2BP01"]
              ["DROP DOMAIN parent_type CASCADE" "0A000"]]]
-      (let [error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
         (is (= state (some-> error .getSQLState)) sql)))
     (is (= [[true true]] (query-rows c
                                      "SELECT to_regtype('child_type') IS NOT NULL, to_regprocedure('child_key(child_type)') IS NOT NULL")))
@@ -644,7 +644,7 @@
     (exec! c "CREATE TEMP TABLE legacy_parent (v text)")
     (doseq [[sql state] [["SELECT 2::legacy_child" "23514"]
                          ["DROP DOMAIN public.legacy_parent" "2BP01"]]]
-      (let [error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
         (is (= state (some-> error .getSQLState)) sql)))))
 
 (deftest domain-base-coercion-follows-catalog-identity
@@ -660,7 +660,7 @@
                  "INSERT INTO domain_bases VALUES ('{16777217}', '{1,2,3}')"]]
       (exec! c sql))
     (is (= [["5" "ok"]] (query-rows c "SELECT 5::builtin_number::text, 'ok'::rating::text")))
-    (let [error (try (exec! c "SELECT 'bad'::rating") nil (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException error (try (exec! c "SELECT 'bad'::rating") nil (catch java.sql.SQLException e e))]
       (is (= "22P02" (some-> error .getSQLState))))
     (let [[[value elem-type n]] (query-rows c (str "SELECT measurements[1], "
                                                    "pg_typeof(measurements[1])::text, readings[3] FROM domain_bases"))]
@@ -677,7 +677,7 @@
     (exec! c "CREATE TYPE UPPER_ENUM AS ENUM ('ok')")
     (exec! c "SET search_path TO pg_catalog")
     (doseq [sql ["DROP DOMAIN UPPER_DOMAIN CASCADE" "DROP TYPE UPPER_ENUM CASCADE"]]
-      (let [error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException error (try (exec! c sql) nil (catch java.sql.SQLException e e))]
         (is (= "42704" (some-> error .getSQLState)) sql)))
     (is (= [[true true]] (query-rows c (str "SELECT to_regtype('public.upper_domain') IS NOT NULL, "
                                             "to_regtype('public.upper_enum') IS NOT NULL"))))
@@ -701,7 +701,7 @@
                                           "explicit = DEFAULT, null_value = DEFAULT RETURNING inherited, explicit, null_value"))))
     (exec! c "ALTER TABLE domain_defaults ADD COLUMN backfilled child_quota")
     (exec! c "ALTER TABLE domain_defaults ADD COLUMN explicitly_empty child_quota DEFAULT NULL")
-    (let [copy-manager (.getCopyAPI (.unwrap c org.postgresql.PGConnection))]
+    (let [copy-manager (.getCopyAPI ^org.postgresql.PGConnection (.unwrap c org.postgresql.PGConnection))]
       (is (= 1 (.copyIn copy-manager "COPY domain_defaults (id) FROM STDIN"
                         (java.io.StringReader. "2\n"))))
       (is (= 1 (.copyIn copy-manager "COPY domain_defaults (id, inherited) FROM STDIN"
@@ -722,14 +722,14 @@
       (exec! c sql))
     (doseq [preceding [nil "ALTER TABLE defaulttest ALTER COLUMN col5 SET DEFAULT NULL"]]
       (when preceding (exec! c preceding))
-      (let [error (try (exec! c "INSERT INTO defaulttest (col4) VALUES (0)")
-                       nil
-                       (catch java.sql.SQLException error error))]
+      (let [^java.sql.SQLException error (try (exec! c "INSERT INTO defaulttest (col4) VALUES (0)")
+                                              nil
+                                              (catch java.sql.SQLException error error))]
         (is (= "23502" (some-> error .getSQLState))))
       (exec! c "ALTER TABLE defaulttest ALTER COLUMN col5 DROP DEFAULT")
       (exec! c "INSERT INTO defaulttest DEFAULT VALUES"))
     (exec! c "INSERT INTO defaulttest DEFAULT VALUES")
-    (let [copy-manager (.getCopyAPI (.unwrap c org.postgresql.PGConnection))]
+    (let [copy-manager (.getCopyAPI ^org.postgresql.PGConnection (.unwrap c org.postgresql.PGConnection))]
       (is (= 1 (.copyIn copy-manager "COPY defaulttest (col5) FROM STDIN"
                         (java.io.StringReader. "42\n")))))
     (is (= [[3 12 "5" 1 3 88 8000 12.12M]
@@ -744,13 +744,13 @@
                            ["CREATE DOMAIN bad_type AS integer DEFAULT CURRENT_DATE" "42804"]
                            ["CREATE DOMAIN bad_column AS integer DEFAULT no_such_column" "0A000"]
                            ["CREATE DOMAIN bad_subquery AS integer DEFAULT (SELECT 2)" "0A000"]]]
-      (let [error (try (exec! c query) nil (catch java.sql.SQLException error error))]
+      (let [^java.sql.SQLException error (try (exec! c query) nil (catch java.sql.SQLException error error))]
         (is (= state (some-> error .getSQLState)) query)))
     (exec! c "CREATE DOMAIN below_zero AS integer DEFAULT 1 CHECK (VALUE < 0)")
     (exec! c "CREATE TABLE checked (x below_zero)")
-    (let [error (try (exec! c "INSERT INTO checked DEFAULT VALUES")
-                     nil
-                     (catch java.sql.SQLException error error))]
+    (let [^java.sql.SQLException error (try (exec! c "INSERT INTO checked DEFAULT VALUES")
+                                            nil
+                                            (catch java.sql.SQLException error error))]
       (is (= "23514" (some-> error .getSQLState))))))
 
 (deftest domain-sequence-defaults-keep-their-binding-and-dump-portably
@@ -766,7 +766,7 @@
     (is (= [[2]] (query-rows c "INSERT INTO public.allocated_rows VALUES (DEFAULT) RETURNING id")))
     (doseq [[query state] [["DROP SEQUENCE public.domain_counter" "2BP01"]
                            ["DROP SEQUENCE public.domain_counter CASCADE" "0A000"]]]
-      (let [error (try (exec! c query) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException error (try (exec! c query) nil (catch java.sql.SQLException e e))]
         (is (= state (some-> error .getSQLState)) query)))
     (let [sql (dump/dump-to-string *conn*)
           seq-pos (str/index-of sql "CREATE SEQUENCE \"domain_counter\"")
@@ -791,16 +791,16 @@
     ;; In-range value is accepted.
     (exec! c "INSERT INTO film VALUES (1, 2020)")
     ;; Out-of-range raises 23514 (check_violation).
-    (let [raised (try
-                   (exec! c "INSERT INTO film VALUES (2, 1850)")
-                   nil
-                   (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException raised (try
+                                          (exec! c "INSERT INTO film VALUES (2, 1850)")
+                                          nil
+                                          (catch java.sql.SQLException e e))]
       (is (some? raised) "domain CHECK must reject out-of-range value")
       (is (= "23514" (.getSQLState raised))))
-    (let [raised (try
-                   (exec! c "INSERT INTO film VALUES (3, 2200)")
-                   nil
-                   (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException raised (try
+                                          (exec! c "INSERT INTO film VALUES (3, 2200)")
+                                          nil
+                                          (catch java.sql.SQLException e e))]
       (is (some? raised))
       (is (= "23514" (.getSQLState raised))))
     ;; Only the in-range row landed.
@@ -813,7 +813,7 @@
     (exec! c "CREATE DOMAIN rgb AS rainbow CHECK (VALUE IN ('red', 'green', 'blue'))")
     (is (= [["green"]] (mapv vec (query-rows c "SELECT 'green'::rgb"))))
     (doseq [sql ["SELECT 'purple'::rgb" "SELECT 'purple'::rainbow::rgb"]]
-      (let [raised (try (query-rows c sql) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException raised (try (query-rows c sql) nil (catch java.sql.SQLException e e))]
         (is (= "23514" (some-> raised .getSQLState)))
         (is (str/includes? (or (some-> raised .getMessage) "")
                            "value for domain rgb violates check constraint \"rgb_check\""))))))
@@ -822,14 +822,14 @@
   (with-open [c (DriverManager/getConnection (jdbc-url *port*))]
     (exec! c "CREATE DOMAIN rgb AS text")
     (exec! c "DROP DOMAIN rgb")
-    (let [raised (try (exec! c "SELECT 'red'::rgb") nil
-                      (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException raised (try (exec! c "SELECT 'red'::rgb") nil
+                                             (catch java.sql.SQLException e e))]
       (is (= "42704" (some-> raised .getSQLState))))
     (exec! c "DROP DOMAIN IF EXISTS rgb")
     (exec! c "CREATE DOMAIN rgb AS text")
     (exec! c "CREATE TABLE domain_dependent (value rgb)")
-    (let [raised (try (exec! c "DROP DOMAIN rgb") nil
-                      (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException raised (try (exec! c "DROP DOMAIN rgb") nil
+                                             (catch java.sql.SQLException e e))]
       (is (= "2BP01" (some-> raised .getSQLState))))))
 
 (deftest domain-check-between-enforces
@@ -842,12 +842,12 @@
     (exec! c "INSERT INTO t VALUES (1, 50)")  ; in-range
     (exec! c "INSERT INTO t VALUES (2, 1)")   ; lower bound, inclusive
     (exec! c "INSERT INTO t VALUES (3, 100)") ; upper bound, inclusive
-    (let [raised (try (exec! c "INSERT INTO t VALUES (4, 0)") nil
-                      (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException raised (try (exec! c "INSERT INTO t VALUES (4, 0)") nil
+                                             (catch java.sql.SQLException e e))]
       (is (some? raised) "below-range BETWEEN must reject")
       (is (= "23514" (.getSQLState raised))))
-    (let [raised (try (exec! c "INSERT INTO t VALUES (5, 101)") nil
-                      (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException raised (try (exec! c "INSERT INTO t VALUES (5, 101)") nil
+                                             (catch java.sql.SQLException e e))]
       (is (some? raised) "above-range BETWEEN must reject")
       (is (= "23514" (.getSQLState raised))))
     (let [rows (query-rows c "SELECT id FROM t ORDER BY id")]
@@ -872,8 +872,8 @@
                  "INSERT INTO t (id) VALUES (3)"
                  "INSERT INTO t VALUES (1, NULL) ON CONFLICT (id) DO NOTHING"
                  "UPDATE t SET n = NULL WHERE id = 1"]]
-      (let [raised (try (exec! c sql) nil
-                        (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException raised (try (exec! c sql) nil
+                                               (catch java.sql.SQLException e e))]
         (is (= "23514" (some-> raised .getSQLState)) sql)))
     (is (= [[1 10]] (mapv vec (query-rows c "SELECT id, n FROM t"))))))
 
@@ -894,8 +894,8 @@
                          ["UPDATE t SET s = 'invalid' WHERE id = 1" "22P02"]]]
       (when transaction? (exec! c "BEGIN"))
       (try
-        (let [raised (try (exec! c sql) nil
-                          (catch java.sql.SQLException e e))]
+        (let [^java.sql.SQLException raised (try (exec! c sql) nil
+                                                 (catch java.sql.SQLException e e))]
           (is (= state (some-> raised .getSQLState))
               (str "transaction=" transaction? ": " sql)))
         (finally (when transaction? (exec! c "ROLLBACK")))))
@@ -913,10 +913,10 @@
     (exec! c "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy')")
     (exec! c "CREATE TABLE p (id int PRIMARY KEY, m mood)")
     (exec! c "INSERT INTO p VALUES (1, 'happy')")
-    (let [raised (try
-                   (exec! c "INSERT INTO p VALUES (2, 'angry')")
-                   nil
-                   (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException raised (try
+                                          (exec! c "INSERT INTO p VALUES (2, 'angry')")
+                                          nil
+                                          (catch java.sql.SQLException e e))]
       (is (some? raised) "ENUM rejects non-members")
       (is (= "22P02" (.getSQLState raised))))
     (let [rows (query-rows c "SELECT id, m FROM p ORDER BY id")]

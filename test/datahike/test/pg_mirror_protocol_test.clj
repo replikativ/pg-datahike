@@ -7,7 +7,8 @@
             [datahike.tools :as tools]
             [datahike.writer :as writer]
             [datahike.writing :as writing])
-  (:import [java.nio ByteBuffer]
+  (:import [datahike.pg PgWireServer$QueryResult]
+           [java.nio ByteBuffer]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]
            [java.sql SQLException]))
@@ -117,7 +118,7 @@
         delete (tx 3 "0/4" {:op :delete :old-kind \K :old ["8" nil]})
         value (fn [db]
                 (with-open [handler (pg/make-query-handler (delay db) {:datahike.pg.server/embedded-staging? true})]
-                  (let [result (#'mirror/sink-execute! handler "SELECT payload FROM public.replay_rows WHERE id = 8")]
+                  (let [^PgWireServer$QueryResult result (#'mirror/sink-execute! handler "SELECT payload FROM public.replay_rows WHERE id = 8")]
                     (ffirst (.-rows result)))))]
     (try
       (let [[aid bid cid]
@@ -326,8 +327,9 @@
             probe (str "(let [c (java.nio.channels.FileChannel/open (.toPath (java.io.File. \"" directory ".mirror-lock\"))"
                        " (into-array java.nio.file.StandardOpenOption [java.nio.file.StandardOpenOption/WRITE]))]"
                        " (System/exit (if (.tryLock c) 3 0)))")
-            process (.start (doto (ProcessBuilder. ^java.util.List [java "-cp" (System/getProperty "java.class.path")
-                                                                    "clojure.main" "-e" probe])
+            ^java.util.List command [java "-cp" (System/getProperty "java.class.path")
+                                     "clojure.main" "-e" probe]
+            process (.start (doto (ProcessBuilder. command)
                               (.redirectErrorStream true)))]
         (is (= 0 (.waitFor process))
             "another process cannot take the lock while this one holds it")))))

@@ -13,7 +13,7 @@
              :schema-flexibility :write :keep-history? false :max-string-length 0}]
     (d/create-database cfg)
     (let [conn (d/connect cfg)
-          {:keys [server]} (pg/start-server {"explain_analysis" conn} {:port 0})]
+          {:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"explain_analysis" conn} {:port 0})]
       (try
         (binding [*port* (.getPort server)] (f))
         (finally

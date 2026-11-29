@@ -10,7 +10,7 @@
   (:import [datahike.pg PgWireServer$QueryResult]))
 
 (def ^:dynamic *conn* nil)
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 
 (def ^:private secondary-stack-probe
   (try

@@ -44,7 +44,7 @@
                          :widget/internal_note "private"}])
       (pgs/set-hint! conn :widget/full_name    {:column "name"})
       (pgs/set-hint! conn :widget/internal_note {:hidden true})
-      (let [{:keys [server]} (pg/start-server {"w" conn} {:port 0})]
+      (let [{:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"w" conn} {:port 0})]
         (try
           (binding [*conn* conn *port* (.getPort server)]
             (f))
@@ -67,7 +67,7 @@
           n  (.getColumnCount md)]
       (loop [acc []]
         (if (.next rs)
-          (recur (conj acc (mapv #(.getString rs (inc %)) (range n))))
+          (recur (conj acc (mapv #(.getString rs (int (inc %))) (range n))))
           acc)))))
 
 (deftest schema-hints-returns-hint-map
@@ -112,8 +112,8 @@
       (.execute st "INSERT INTO managed_hint VALUES (1,'private')")
       (.execute st "ALTER TABLE managed_hint DROP COLUMN note"))
     (pgs/set-hint! *conn* :managed_hint/note {:hidden true})
-    (let [raised (try (rows c "SELECT note FROM managed_hint") nil
-                      (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException raised (try (rows c "SELECT note FROM managed_hint") nil
+                                             (catch java.sql.SQLException e e))]
       (is (= "42703" (some-> raised .getSQLState))))))
 
 (deftest registered-names-follow-catalog-changes-and-caller-hints
@@ -155,6 +155,6 @@
     (is (= [["one"]] (rows c "SELECT title FROM registry_probe")))
     (.execute st "ROLLBACK")
     (is (= [["one"]] (rows c "SELECT note FROM registry_probe")))
-    (let [raised (try (rows c "SELECT title FROM registry_probe") nil
-                      (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException raised (try (rows c "SELECT title FROM registry_probe") nil
+                                             (catch java.sql.SQLException e e))]
       (is (= "42703" (some-> raised .getSQLState))))))

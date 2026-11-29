@@ -66,7 +66,7 @@
                           {:mr/value 99 :mr/owner "owner-c"}])
         (pgs/set-hint! conn :nh/hidden {:hidden true})
         (pgs/set-hint! conn :ndh/hidden {:hidden true})
-        (let [{:keys [server]} (pg/start-server {"native_membership" conn} {:port 0})]
+        (let [{:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"native_membership" conn} {:port 0})]
           (try
             (binding [*port* (.getPort server) *conn* conn]
               (with-open [c (jdbc) s (.createStatement c)]
@@ -207,7 +207,7 @@
              :schema-flexibility :read :attribute-refs? false :keep-history? false}]
     (d/create-database cfg)
     (let [conn (d/connect cfg)
-          {:keys [server]} (pg/start-server {"read_membership" conn} {:port 0})]
+          {:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"read_membership" conn} {:port 0})]
       (try
         ;; The handler/server predates the declared key and the untyped data.
         (d/transact conn [{:db/ident :flex/id :db/valueType :db.type/long

@@ -6,7 +6,7 @@
             [datahike.pg.sql.classify :as classify])
   (:import [java.util IdentityHashMap]
            [net.sf.jsqlparser.schema Column]
-           [net.sf.jsqlparser.statement.update Update]
+           [net.sf.jsqlparser.statement.update Update UpdateSet]
            [net.sf.jsqlparser.statement.insert Insert]))
 
 (defn- keyword-token? [token word]
@@ -86,7 +86,7 @@
                             (matching-close tokens i))]
               (when closing
                 (if (= "," (:text (get tokens (inc closing))))
-                  (recur (+ closing 2))
+                  (recur (+ (long closing) 2))
                   (inc closing))))))))))
 
 (defn- update-set-position [tokens statement]
@@ -222,11 +222,11 @@
   (let [result (IdentityHashMap.)
         groups (cond
                  (instance? Update statement)
-                 {:update (mapcat #(.getColumns %) (.getUpdateSets ^Update statement))}
+                 {:update (mapcat #(.getColumns ^UpdateSet %) (.getUpdateSets ^Update statement))}
                  (instance? Insert statement)
                  {:insert (.getColumns ^Insert statement)
                   :conflict (when-let [action (.getConflictAction ^Insert statement)]
-                              (mapcat #(.getColumns %) (.getUpdateSets action)))}
+                              (mapcat #(.getColumns ^UpdateSet %) (.getUpdateSets action)))}
                  :else {})]
     (doseq [[kind columns] groups
             [ordinal column] (map-indexed vector columns)

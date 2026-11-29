@@ -791,7 +791,7 @@
         ;; for zero-arg fns like NOW() / PI() / RANDOM().
         args (try
                (when-let [pl (or (.getParameters f) (.getNamedParameters f))]
-                 (vec (.getExpressions pl)))
+                 (vec pl))
                (catch Exception _ nil))
         first-arg (first args)
         rule (or (get sql-aggregate->return-oid fname)

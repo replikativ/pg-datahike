@@ -1574,11 +1574,11 @@
 
 (def ^:private numeric-special->storage-map
   {:nan  (java.math.BigDecimal. (java.math.BigInteger/valueOf 3)
-                                numeric-special-storage-scale)
+                                (int numeric-special-storage-scale))
    :inf  (java.math.BigDecimal. (java.math.BigInteger/valueOf 2)
-                                numeric-special-storage-scale)
+                                (int numeric-special-storage-scale))
    :-inf (java.math.BigDecimal. (java.math.BigInteger/valueOf -2)
-                                numeric-special-storage-scale)})
+                                (int numeric-special-storage-scale))})
 
 (def ^:private numeric-storage->special-map
   (into {} (map (fn [[kind value]] [value (numeric-special kind)]))
@@ -1897,7 +1897,7 @@
         (if-let [[_ sign h m] (re-matches #"(?:[A-Za-z]{3,})?([+-]?)(\d{1,2})(?::(\d{2}))?" raw)]
           (let [west (+ (* 3600 (parse-long h)) (* 60 (parse-long (or m "0"))))
                 secs (if (= "-" sign) west (- west))]
-            (when (> (Math/abs secs) (* 18 3600)) (throw (invalid-time-zone raw)))
+            (when (> (Math/abs (long secs)) (* 18 3600)) (throw (invalid-time-zone raw)))
             {:zone (java.time.ZoneOffset/ofTotalSeconds (int secs)) :text raw})
           (throw (invalid-time-zone raw)))))))
 

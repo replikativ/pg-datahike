@@ -32,7 +32,7 @@
             [datahike.pg.server :as pg])
   (:import [datahike.pg PgWireServer$QueryResult]))
 
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 (def ^:dynamic *conn* nil)
 
 (defn- make-fixture [flexibility seed]

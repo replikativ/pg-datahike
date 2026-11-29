@@ -29,7 +29,7 @@
     (is (pos? (fns/order-cmp hi lo)))
     (is (neg? (fns/order-cmp lo mid)))
     ;; and java's own answer is the opposite, which is the whole point
-    (is (neg? (.compareTo hi mid))))
+    (is (neg? (.compareTo ^UUID hi ^UUID mid))))
 
   (testing "ORDER BY and the `<` family give the SAME answer -- this arm
             lived only in `sql-order-cmp`, so `WHERE a < b` and

@@ -35,7 +35,7 @@
     :db/cardinality :db.cardinality/one}])
 
 (def ^:dynamic *conn* nil)
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 
 (defn pg-fixture [f]
   (let [cfg {:store {:backend :memory :id (java.util.UUID/randomUUID)} :max-string-length 0

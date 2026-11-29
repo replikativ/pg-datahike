@@ -9,7 +9,7 @@
            [java.sql Connection DriverManager SQLException]
            [org.postgresql PGStatement]))
 
-(defn- validation-state [text]
+(defn- validation-state [^String text]
   (try (grouping/validate! (CCJSqlParserUtil/parse text)) nil
        (catch clojure.lang.ExceptionInfo e (first (errors/classify-exception e)))))
 
@@ -133,7 +133,7 @@
              :schema-flexibility :write :keep-history? false :max-string-length 0}]
     (d/create-database cfg)
     (let [conn (d/connect cfg)
-          {:keys [server]} (pg/start-server {"grouping_validation" conn} {:port 0})]
+          {:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"grouping_validation" conn} {:port 0})]
       (try
         (with-open [c (connect (.getPort server))]
           (exec! c "CREATE SEQUENCE grouping_effect")
@@ -167,7 +167,7 @@
               (is (= "0A000" (state c text)))
               ;; The EXPLAIN analyzer supports SELECT/WITH producers; DML
               ;; EXPLAIN parsing is a separate existing limitation.
-              (when (or (.startsWith text "SELECT") (.startsWith text "WITH"))
+              (when (or (.startsWith ^String text "SELECT") (.startsWith ^String text "WITH"))
                 (is (= "0A000" (state c (str "EXPLAIN " text)))))
               (is (= [["1" "f"]] (rows c "SELECT last_value,is_called FROM grouping_effect")))))
           (testing "ordinary grouping still executes"

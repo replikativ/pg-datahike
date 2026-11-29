@@ -369,7 +369,7 @@
                                                rs (.executeQuery stmt "SELECT sum(total) FROM invoice")]
                                      (.next rs)
                                      (.getBigDecimal rs 1))]
-                  (is (= 0 (.compareTo baseline-sum target-sum))
+                  (is (= 0 (.compareTo ^java.math.BigDecimal baseline-sum target-sum))
                       "NUMERIC sums match exactly across the roundtrip"))))
             (finally
               (.stop ^datahike.pg.PgWireServer (:server srv))

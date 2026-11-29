@@ -88,7 +88,7 @@
                   (+ 10 (- (int c) (int \A)))
                   :else nil)]
           (if d
-            (recur (unchecked-inc i) (+ (* val 16) d) (inc count))
+            (recur (unchecked-inc i) (+ (* val 16) (long d)) (inc count))
             (object-array [val i])))))))
 
 (defn- de-escape-field
@@ -261,12 +261,13 @@
 
             :else
             (if-let [[new-eol n-consumed] (detect-eol current-eol c next-c)]
-              (let [line (subs s start i)
+              (let [end (+ i (long n-consumed))
+                    line (subs s start i)
                     decoded (decode-line line opts)]
                 (if (:eod? decoded)
                   ;; End-of-data marker — done
-                  (recur (+ i n-consumed) (+ i n-consumed) new-eol rows true)
-                  (recur (+ i n-consumed) (+ i n-consumed) new-eol
+                  (recur end end new-eol rows true)
+                  (recur end end new-eol
                          (conj rows (:row decoded)) false)))
               (recur (unchecked-inc i) start current-eol rows false))))))))
 

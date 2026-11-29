@@ -49,7 +49,7 @@
    {:t/id 3 :t/name "charlie" :t/score 30}])
 
 (def ^:dynamic *conn* nil)
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 (def ^:dynamic *port* nil)
 (def ^:dynamic *jdbc-url* nil)
 
@@ -64,7 +64,7 @@
           _ (d/transact conn test-schema)
           _ (d/transact conn test-data)
           handler (pg/make-query-handler conn)
-          {:keys [server]} (pg/start-server {"demo" conn} {:port 0})
+          {:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"demo" conn} {:port 0})
           port (.getPort server)]
       (try
         (binding [*conn* conn

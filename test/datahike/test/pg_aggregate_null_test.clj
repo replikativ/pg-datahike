@@ -40,7 +40,7 @@
    {:t/id 4 :t/val 30 :t/grp "B"}
    {:t/id 5 :t/grp "B"}])
 
-(def ^:dynamic *h* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *h* nil)
 
 (defn fx [f]
   (let [cfg {:store {:backend :memory :id (java.util.UUID/randomUUID)} :max-string-length 0

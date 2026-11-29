@@ -1,7 +1,10 @@
 (ns datahike.test.pg-assignment-rewrite-test
   (:require [clojure.test :refer [deftest is testing]]
             [datahike.pg.sql.assignment-rewrite :as rewrite])
-  (:import [net.sf.jsqlparser.parser CCJSqlParserUtil]))
+  (:import [java.util IdentityHashMap]
+           [net.sf.jsqlparser.parser CCJSqlParserUtil]
+           [net.sf.jsqlparser.statement.insert Insert]
+           [net.sf.jsqlparser.statement.update Update UpdateSet]))
 
 (deftest only-assignment-target-brackets-are-adapted
   (let [sql "UPDATE t SET a[1][2]=ARRAY[[1,2],[3,4]][1:2],b=a[1][2] WHERE a[1][2]=3"
@@ -11,7 +14,7 @@
     (is (= {[:update 0] [{:lower-omitted? false :upper-omitted? false}
                          {:lower-omitted? false :upper-omitted? false}]}
            (:targets result)))
-    (is (some? (CCJSqlParserUtil/parse (:sql result)))))
+    (is (some? (CCJSqlParserUtil/parse ^String (:sql result)))))
   (doseq [sql ["SELECT a[1][2], 'UPDATE t SET a[:]=3' FROM t"
                "DELETE FROM t WHERE a[1][2]=1"
                "SELECT $$UPDATE t SET a[:]=ARRAY[1]$$"]]
@@ -25,9 +28,10 @@
             {:lower-omitted? false :upper-omitted? true}
             {:lower-omitted? true :upper-omitted? true}]
            (get-in result [:targets [:update 0]])))
-    (let [statement (CCJSqlParserUtil/parse (:sql result))
-          annotations (rewrite/annotate statement (:targets result))
-          column (-> statement .getUpdateSets first .getColumns first)]
+    (let [^Update statement (CCJSqlParserUtil/parse ^String (:sql result))
+          ^IdentityHashMap annotations (rewrite/annotate statement (:targets result))
+          update-set (first (.getUpdateSets statement))
+          column (first (.getColumns ^UpdateSet update-set))]
       (is (= (get-in result [:targets [:update 0]]) (.get annotations column)))
       (is (= 2 (.size annotations)))
       (is (= "a[0:$1, $2:0, 0:0]" (str column))))))
@@ -46,10 +50,11 @@
 (deftest insert-and-conflict-have-independent-target-ordinals
   (let [result (rewrite/normalize
                 "INSERT INTO public.t AS x (id,a[:][2],a[3]) VALUES (1,ARRAY[2],3) ON CONFLICT(id) DO UPDATE SET id=excluded.id,a[2][:]=excluded.a[1][2]")
-        statement (CCJSqlParserUtil/parse (:sql result))
-        annotations (rewrite/annotate statement (:targets result))
+        ^Insert statement (CCJSqlParserUtil/parse ^String (:sql result))
+        ^IdentityHashMap annotations (rewrite/annotate statement (:targets result))
         insert-column (second (.getColumns statement))
-        conflict-column (-> statement .getConflictAction .getUpdateSets second .getColumns first)]
+        conflict-update-set (second (.getUpdateSets (.getConflictAction statement)))
+        conflict-column (first (.getColumns ^UpdateSet conflict-update-set))]
     (is (= "INSERT INTO public.t AS x (id,a[0:0,2],a[3]) VALUES (1,ARRAY[2],3) ON CONFLICT(id) DO UPDATE SET id=excluded.id,a[2,0:0]=excluded.a[1][2]"
            (:sql result)))
     (is (= 3 (.size annotations)))

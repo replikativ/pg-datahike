@@ -11,10 +11,10 @@
             [datahike.pg.sql :as sql]
             [datahike.pg.sql.catalog-constraint-read :as constraint-read]
             [datahike.pg.server :as pg])
-  (:import [datahike.pg PgWireServer$QueryResult]))
+  (:import [datahike.pg PgWireServer$QueryHandler PgWireServer$QueryResult]))
 
 (def ^:dynamic *conn* nil)
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 
 (defn- fixture [f]
   (pg/reset-lock-registry!)
@@ -396,7 +396,7 @@
   (let [left (pg/make-query-handler *conn*)
         right (pg/make-query-handler *conn*)
         start (promise)
-        race (fn [handler]
+        race (fn [^PgWireServer$QueryHandler handler]
                (future
                  @start
                  (let [^PgWireServer$QueryResult result

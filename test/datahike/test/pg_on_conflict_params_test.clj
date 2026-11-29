@@ -23,7 +23,7 @@
             [datahike.api :as d]
             [datahike.pg.server :as pg])
   (:import [datahike.pg PgWireServer PgWireServer$QueryHandlerFactory]
-           [java.sql Connection DriverManager PreparedStatement ResultSet]))
+           [java.sql Connection DriverManager PreparedStatement ResultSet SQLException]))
 
 (def ^:dynamic *port* nil)
 
@@ -111,8 +111,8 @@
     (with-open [ps (.prepareStatement c "INSERT INTO prepared_serial(id,v) VALUES (?,?)")]
       (.setNull ps 1 java.sql.Types/INTEGER)
       (.setInt ps 2 9)
-      (let [failure (try (.executeUpdate ps) nil
-                         (catch java.sql.SQLException e e))]
+      (let [^SQLException failure (try (.executeUpdate ps) nil
+                                       (catch SQLException e e))]
         (is (= "23502" (some-> failure .getSQLState)))))
     (is (= [[1]] (rows c "INSERT INTO prepared_serial(v) VALUES (10) RETURNING id")))))
 
@@ -415,6 +415,6 @@
                                              "ON CONFLICT(id) DO NOTHING"))]
       (.setObject ps 1 "{}" java.sql.Types/OTHER)
       (.setObject ps 2 "{bad" java.sql.Types/OTHER)
-      (let [failure (try (.executeUpdate ps) nil (catch java.sql.SQLException e e))]
+      (let [^SQLException failure (try (.executeUpdate ps) nil (catch SQLException e e))]
         (is (= "22P02" (some-> failure .getSQLState)))))
     (is (= [[1]] (rows c "SELECT nextval('typed_input_id_seq')")))))

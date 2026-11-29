@@ -26,7 +26,7 @@
 
 (use-fixtures :each fixture)
 
-(defn- open-jdbc [port query]
+(defn- open-jdbc ^java.sql.Connection [port query]
   (DriverManager/getConnection
    (str "jdbc:postgresql://localhost:" port "/datahike?" query
         "&preferQueryMode=simple")))

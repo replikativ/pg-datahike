@@ -28,7 +28,7 @@
             [datahike.writing :as writing])
   (:import [datahike.pg PgWireServer$QueryResult]))
 
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 
 (defn- fixture [f]
   (pg/reset-lock-registry!)
@@ -280,8 +280,8 @@
   (is (nil? (err "CREATE TABLE failed_flush(id serial PRIMARY KEY, payload int)")))
   (is (= "1" (v "SELECT nextval('failed_flush_id_seq')")))
   (is (nil? (err "BEGIN")))
-  (let [result (with-redefs [writing/commit! (fn [& _] (throw (ex-info "injected sequence flush failure" {})))]
-                 (.execute *handler* "INSERT INTO failed_flush(payload) VALUES(42) RETURNING id"))]
+  (let [^PgWireServer$QueryResult result (with-redefs [writing/commit! (fn [& _] (throw (ex-info "injected sequence flush failure" {})))]
+                                           (.execute *handler* "INSERT INTO failed_flush(payload) VALUES(42) RETURNING id"))]
     (is (some? (.error result)))
     (is (empty? (.rows result))))
   (is (nil? (err "ROLLBACK")))

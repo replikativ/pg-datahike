@@ -38,7 +38,7 @@
     :db/cardinality :db.cardinality/one}])
 
 (def ^:dynamic *conn* nil)
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 
 (defn pg-fixture [f]
   (let [cfg {:store {:backend :memory :id (java.util.UUID/randomUUID)} :max-string-length 0
@@ -137,7 +137,7 @@
                   (let [result (run sql)]
                     (is (nil? (err result)) sql)
                     result))
-        row (fn [sql] (mapv vec (.rows (checked sql))))]
+        row (fn [sql] (mapv vec (.rows ^PgWireServer$QueryResult (checked sql))))]
     (doseq [sql ["CREATE TABLE audit_values (id integer PRIMARY KEY, v text, step integer)"
                  "INSERT INTO audit_values VALUES (1, 'steady', 0)"
                  "BEGIN"
@@ -159,7 +159,7 @@
 (deftest column-type-rewrites-preserve-rows-and-catalog-addresses
   (let [run #(.execute *handler* %)
         rows (fn [sql]
-               (let [result (run sql)]
+               (let [^PgWireServer$QueryResult result (run sql)]
                  (is (nil? (err result)) sql)
                  (mapv vec (.rows result))))]
     (doseq [sql ["SET TIME ZONE 'UTC'"
@@ -170,8 +170,8 @@
       (is (nil? (err (run sql))) sql))
     (let [before (d/db *conn*)
           snapshot (.toInstant ^java.util.Date (:db/txInstant (d/entity before (:max-tx before))))]
-      (is (= "42804" (.sqlstate (run "ALTER TABLE audit_events ALTER raw TYPE integer"))))
-      (is (= "22001" (.sqlstate (run "ALTER TABLE audit_events ALTER raw TYPE varchar(2)"))))
+      (is (= "42804" (.sqlstate ^PgWireServer$QueryResult (run "ALTER TABLE audit_events ALTER raw TYPE integer"))))
+      (is (= "22001" (.sqlstate ^PgWireServer$QueryResult (run "ALTER TABLE audit_events ALTER raw TYPE varchar(2)"))))
       (is (= [["1" " 23 " "2024-02-29 13:55:19.123456"]]
              (rows "SELECT * FROM audit_events")))
       (is (nil? (err (run "ALTER TABLE audit_events ALTER created_at TYPE timestamp(3)"))))
@@ -190,7 +190,7 @@
              (rows "SELECT indkey::text FROM pg_index WHERE indexrelid = 'audit_raw_idx'::regclass")))
       (is (= [["2" "26" "2024-02-29 13:55:19.123"]]
              (rows "INSERT INTO audit_events (id, raw) VALUES (2, 26) RETURNING id, raw, created_at")))
-      (is (= "23502" (.sqlstate (run "INSERT INTO audit_events (id) VALUES (3)"))))
+      (is (= "23502" (.sqlstate ^PgWireServer$QueryResult (run "INSERT INTO audit_events (id) VALUES (3)"))))
       (is (nil? (err (run (str "SET datahike.as_of = '" snapshot "'")))))
       (is (= [["1" " 23 " "2024-02-29 13:55:19.123456"]]
              (rows "SELECT * FROM audit_events"))))))
@@ -203,18 +203,18 @@
                  (str "ALTER TABLE tasks ALTER COLUMN detail DROP DEFAULT, "
                       "ALTER COLUMN detail TYPE integer USING length(detail)")]]
       (is (nil? (err (run sql))) sql))
-    (is (= [["3"]] (mapv vec (.rows (run "SELECT detail FROM tasks")))))
+    (is (= [["3"]] (mapv vec (.rows ^PgWireServer$QueryResult (run "SELECT detail FROM tasks")))))
     (is (nil? (err (run "ROLLBACK"))))
-    (is (= [["old"]] (mapv vec (.rows (run "SELECT detail FROM tasks")))))
+    (is (= [["old"]] (mapv vec (.rows ^PgWireServer$QueryResult (run "SELECT detail FROM tasks")))))
     (is (= [["old"]]
-           (mapv vec (.rows (run "INSERT INTO tasks (key) VALUES (2) RETURNING detail")))))
+           (mapv vec (.rows ^PgWireServer$QueryResult (run "INSERT INTO tasks (key) VALUES (2) RETURNING detail")))))
     (doseq [sql ["BEGIN"
                  (str "ALTER TABLE tasks ALTER COLUMN detail DROP DEFAULT, "
                       "ALTER COLUMN detail TYPE integer USING length(detail)")
                  "UPDATE tasks SET detail = detail + 1 WHERE key = 2"
                  "COMMIT"]]
       (is (nil? (err (run sql))) sql))
-    (is (= [["3"] ["4"]] (mapv vec (.rows (run "SELECT detail FROM tasks ORDER BY key")))))))
+    (is (= [["3"] ["4"]] (mapv vec (.rows ^PgWireServer$QueryResult (run "SELECT detail FROM tasks ORDER BY key")))))))
 
 (deftest postgres-varchar-widening-retains-a-primary-key-created-in-the-same-transaction
   (let [run #(.execute *handler* %)]
@@ -226,12 +226,12 @@
       (let [r (run sql)]
         (is (nil? (err r)) (str sql " " (err r)))))
     (is (= "23505"
-           (.sqlstate (run "INSERT INTO skip_wal_skip_rewrite_index VALUES ('longer-than-ten')"))))))
+           (.sqlstate ^PgWireServer$QueryResult (run "INSERT INTO skip_wal_skip_rewrite_index VALUES ('longer-than-ten')"))))))
 
 (deftest varchar-widening-keeps-the-unique-key-and-historical-typmod
   (let [run #(.execute *handler* %)
         rows (fn [sql]
-               (let [result (run sql)]
+               (let [^PgWireServer$QueryResult result (run sql)]
                  (is (nil? (err result)) sql)
                  (mapv vec (.rows result))))
         width-sql "SELECT character_maximum_length FROM information_schema.columns
@@ -255,7 +255,7 @@
       (is (nil? (err (run "ROLLBACK"))))
       (is (= [["64"]] (rows width-sql)))
       (is (= [["guest"]] (rows "INSERT INTO res_users DEFAULT VALUES RETURNING login")))
-      (is (= "22001" (.sqlstate (run "INSERT INTO res_users VALUES (repeat('a', 80))"))))
+      (is (= "22001" (.sqlstate ^PgWireServer$QueryResult (run "INSERT INTO res_users VALUES (repeat('a', 80))"))))
       (is (nil? (err (run (str "ALTER TABLE res_users ALTER COLUMN login DROP DEFAULT, "
                                "ALTER COLUMN login TYPE VARCHAR USING login::VARCHAR")))))
       (is (= [[nil]] (rows width-sql)))
@@ -263,8 +263,8 @@
       (is (= attribute (:datahike.pg.column/storage-ident
                         (objects/column-by-name (d/db *conn*) relation-oid "login"))))
       (is (= [["80"]] (rows "INSERT INTO res_users VALUES (repeat('a', 80)) RETURNING length(login)")))
-      (is (= "23505" (.sqlstate (run "INSERT INTO res_users VALUES ('alice')"))))
-      (is (= "23502" (.sqlstate (run "INSERT INTO res_users DEFAULT VALUES"))))
+      (is (= "23505" (.sqlstate ^PgWireServer$QueryResult (run "INSERT INTO res_users VALUES ('alice')"))))
+      (is (= "23502" (.sqlstate ^PgWireServer$QueryResult (run "INSERT INTO res_users DEFAULT VALUES"))))
       (is (nil? (err (run (str "SET datahike.as_of = '" snapshot "'")))))
       (is (= [["64"]] (rows width-sql)))
       (is (= [["1" "68"]] (rows att-sql)))
@@ -273,7 +273,7 @@
 (deftest varchar-widening-retains-checks-foreign-keys-and-view-dependencies
   (let [run #(.execute *handler* %)
         ok! (fn [sql] (let [r (run sql)] (is (nil? (err r)) (str sql " " (err r)))))
-        state (fn [sql] (.sqlstate (run sql)))]
+        state (fn [sql] (.sqlstate ^PgWireServer$QueryResult (run sql)))]
     (doseq [sql ["CREATE TABLE parent (id int PRIMARY KEY, v varchar(4) UNIQUE CHECK (length(v) < 7))"
                  "CREATE TABLE child (v varchar(4) REFERENCES parent(v))"
                  "CREATE VIEW unrelated_projection AS SELECT id FROM parent"
@@ -306,7 +306,7 @@
 
 (deftest writes-resolve-the-logical-table-name
   (let [run #(.execute *handler* %)
-        data #(mapv vec (.rows (run %)))]
+        data #(mapv vec (.rows ^PgWireServer$QueryResult (run %)))]
     (is (nil? (err (run "CREATE TABLE physical_name (id int PRIMARY KEY, amount int)"))))
     (let [db (d/db *conn*)
           oid (pgs/table-oid db "physical_name")]
@@ -321,21 +321,21 @@
     (is (= [["20"]]
            (data "DELETE FROM visible_name WHERE visible_name.id = 1 RETURNING visible_name.amount")))
     (is (= [["0"]] (data "SELECT count(*) FROM visible_name")))
-    (is (.-copyInMode (run "COPY public.visible_name FROM STDIN")))
+    (is (.-copyInMode ^PgWireServer$QueryResult (run "COPY public.visible_name FROM STDIN")))
     (.copyChunk *handler* (.getBytes "2\t30\n" java.nio.charset.StandardCharsets/UTF_8))
     (is (nil? (err (.copyComplete *handler*))))
-    (is (= ["2\t30"] (vec (.-copyOutLines (run "COPY visible_name TO STDOUT")))))
+    (is (= ["2\t30"] (vec (.-copyOutLines ^PgWireServer$QueryResult (run "COPY visible_name TO STDOUT")))))
     (doseq [sql ["INSERT INTO physical_name VALUES (2, 30)"
                  "UPDATE physical_name SET amount = 30"
                  "DELETE FROM physical_name"
                  "COPY physical_name FROM STDIN"
                  "COPY physical_name TO STDOUT"]]
-      (is (= "42P01" (.sqlstate (run sql))) sql))))
+      (is (= "42P01" (.sqlstate ^PgWireServer$QueryResult (run sql))) sql))))
 
 (deftest dropped-table-remains-readable-only-in-its-own-snapshot
   (let [run #(.execute *handler* %)
         execute (fn [sql] (is (nil? (err (run sql))) sql))
-        data #(mapv vec (.rows (run %)))
+        data #(mapv vec (.rows ^PgWireServer$QueryResult (run %)))
         pin (fn [instant] (execute (str "SET datahike.as_of = '" instant "'")))
         snapshot (fn []
                    (let [db (d/db *conn*)]
@@ -347,8 +347,8 @@
       (execute "DROP TABLE ledger")
       (let [between (snapshot)]
         (is (= [[nil]] (data "SELECT to_regclass('ledger')")))
-        (is (= "42P01" (.sqlstate (run "SELECT * FROM ledger"))))
-        (is (= "42P01" (.sqlstate (run "ALTER TABLE ledger ADD COLUMN retired int"))))
+        (is (= "42P01" (.sqlstate ^PgWireServer$QueryResult (run "SELECT * FROM ledger"))))
+        (is (= "42P01" (.sqlstate ^PgWireServer$QueryResult (run "ALTER TABLE ledger ADD COLUMN retired int"))))
         (execute "DROP TABLE IF EXISTS ledger")
         (execute "CREATE TABLE ledger (id int PRIMARY KEY, amount text)")
         (let [db (d/db *conn*)
@@ -357,7 +357,7 @@
                        (objects/object-by-address db objects/pg-class-oid new-oid))]
           (is (not= old-oid new-oid))
           (is (string? storage))
-          (is (= "42P01" (.sqlstate (run (str "ALTER TABLE " storage " ADD COLUMN hidden int"))))))
+          (is (= "42P01" (.sqlstate ^PgWireServer$QueryResult (run (str "ALTER TABLE " storage " ADD COLUMN hidden int"))))))
         (execute "ALTER TABLE ledger ADD COLUMN note text DEFAULT 'new'")
         (execute "CREATE INDEX ledger_amount_idx ON ledger (amount)")
         (is (= [["CREATE INDEX ledger_amount_idx ON public.ledger USING btree (amount)"]]
@@ -369,7 +369,7 @@
         (pin before)
         (is (= [["1" "7"]] (data "SELECT * FROM ledger")))
         (pin between)
-        (is (= "42P01" (.sqlstate (run "SELECT * FROM ledger"))))
+        (is (= "42P01" (.sqlstate ^PgWireServer$QueryResult (run "SELECT * FROM ledger"))))
         (execute "RESET datahike.as_of")
         (execute "TRUNCATE ledger")
         (is (= [["0"]] (data "SELECT count(*) FROM ledger")))
@@ -379,7 +379,7 @@
 (deftest table-retirement-and-recreation-are-transactional
   (let [run #(.execute *handler* %)
         execute (fn [sql] (is (nil? (err (run sql))) sql))
-        data #(mapv vec (.rows (run %)))]
+        data #(mapv vec (.rows ^PgWireServer$QueryResult (run %)))]
     (execute "CREATE TABLE ledger (id int)")
     (execute "INSERT INTO ledger VALUES (1)")
     (doseq [finish ["ROLLBACK" "COMMIT"]]
@@ -395,7 +395,7 @@
 (deftest recreated-table-dependents-follow-the-current-generation
   (let [run #(.execute *handler* %)
         execute (fn [sql] (is (nil? (err (run sql))) sql))
-        data #(mapv vec (.rows (run %)))]
+        data #(mapv vec (.rows ^PgWireServer$QueryResult (run %)))]
     (doseq [sql ["CREATE TABLE ledger (id serial PRIMARY KEY)"
                  "INSERT INTO ledger DEFAULT VALUES"
                  "DROP TABLE ledger"
@@ -413,10 +413,10 @@
     (is (= [["public.ledger_id_seq"]] (data "SELECT pg_get_serial_sequence('ledger', 'id')")))
     (is (= [["a"]] (data (str "SELECT attidentity FROM pg_attribute "
                               "WHERE attrelid = 'ledger'::regclass AND attname = 'id'"))))
-    (is (= "428C9" (.sqlstate (run "INSERT INTO ledger VALUES (2, 9)"))))
-    (is (= "23514" (.sqlstate (run "INSERT INTO ledger (amount) VALUES (-1)"))))
-    (is (= "23503" (.sqlstate (run "INSERT INTO entry VALUES (99)"))))
-    (is (= "2BP01" (.sqlstate (run "DROP TABLE ledger"))))
+    (is (= "428C9" (.sqlstate ^PgWireServer$QueryResult (run "INSERT INTO ledger VALUES (2, 9)"))))
+    (is (= "23514" (.sqlstate ^PgWireServer$QueryResult (run "INSERT INTO ledger (amount) VALUES (-1)"))))
+    (is (= "23503" (.sqlstate ^PgWireServer$QueryResult (run "INSERT INTO entry VALUES (99)"))))
+    (is (= "2BP01" (.sqlstate ^PgWireServer$QueryResult (run "DROP TABLE ledger"))))
     (execute "DROP TABLE entry")
     (execute "TRUNCATE ledger RESTART IDENTITY")
     (is (= [["1"]] (data "INSERT INTO ledger (amount) VALUES (8) RETURNING id")))
@@ -444,7 +444,7 @@
 (deftest historical-catalogs-and-user-data-share-the-statement-snapshot
   (let [run #(.execute *handler* %)
         rows (fn [query]
-               (let [result (run query)]
+               (let [^PgWireServer$QueryResult result (run query)]
                  (is (nil? (err result)) (str query " " (err result)))
                  (mapv vec (.rows result))))
         columns (str "SELECT column_name, data_type, datetime_precision FROM information_schema.columns "
@@ -496,7 +496,7 @@
 (deftest renamed-relations-resolve-against-the-statement-snapshot
   (let [run #(.execute *handler* %)
         rows (fn [query]
-               (let [result (run query)]
+               (let [^PgWireServer$QueryResult result (run query)]
                  (is (nil? (err result)) (str query " " (err result)))
                  (mapv vec (.rows result))))
         rename! (fn [old new]
@@ -509,7 +509,7 @@
           oid (str (pgs/table-oid old-db "rename_original"))]
       (is (nil? (err (run "ALTER TABLE rename_original RENAME COLUMN caption TO label"))))
       (rename! "rename_original" "rename_archive")
-      (is (= "42P01" (.sqlstate (run "SELECT * FROM rename_original"))))
+      (is (= "42P01" (.sqlstate ^PgWireServer$QueryResult (run "SELECT * FROM rename_original"))))
       (is (= [["1" "old row"] ["2" "second row"]]
              (rows "SELECT id, label FROM public.rename_archive ORDER BY id")))
       (doseq [query ["CREATE TABLE rename_replacement (id integer PRIMARY KEY, code bigint)"
@@ -528,6 +528,6 @@
                         "AND column_name IN ('label', 'code') ORDER BY table_name"))))
       (is (nil? (err (run (str "SET datahike.as_of = " (:max-tx old-db))))))
       (is (= [["1" "old row"] ["2" "second row"]] (rows "SELECT * FROM rename_original ORDER BY id")))
-      (is (= "42P01" (.sqlstate (run "SELECT * FROM rename_archive"))))
+      (is (= "42P01" (.sqlstate ^PgWireServer$QueryResult (run "SELECT * FROM rename_archive"))))
       (is (= [[oid "rename_original"]]
              (rows "SELECT oid, relname FROM pg_class WHERE oid = 'rename_original'::regclass"))))))

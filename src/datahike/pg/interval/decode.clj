@@ -592,4 +592,4 @@
             (if (= (first step) :return)
               (second step)
               (let [[_ i' itm' dp' hf'] step]
-                (recur i' itm' dp' hf')))))))))
+                (recur (long i') itm' dp' hf')))))))))

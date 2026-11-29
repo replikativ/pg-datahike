@@ -8,7 +8,7 @@
   (:require [clojure.test :refer [deftest is use-fixtures]]
             [datahike.api :as d]
             [datahike.pg.server :as pg])
-  (:import [datahike.pg PgWireServer$QueryResult]
+  (:import [datahike.pg PgWireServer$QueryHandler PgWireServer$QueryResult]
            [java.sql Connection DriverManager SQLException]))
 
 (def ^:dynamic *port* nil)
@@ -118,7 +118,7 @@
     (exec! c "CREATE TABLE mixednulltest (key serial primary key, value text)")
     (with-open [ps (.prepareStatement
                     c "INSERT INTO mixednulltest(value) VALUES (?)"
-                    (into-array String ["key"]))]
+                    ^String/1 (into-array String ["key"]))]
       (doseq [value [nil "test" nil nil nil]]
         (.setObject ps 1 value)
         (.addBatch ps))
@@ -260,7 +260,7 @@
 (deftest autocommit-upsert-does-not-reuse-stale-arbitration
   (let [a (pg/make-query-handler *conn*)
         b (pg/make-query-handler *conn*)
-        state (fn [handler sql]
+        state (fn [^PgWireServer$QueryHandler handler sql]
                 (.-sqlstate ^PgWireServer$QueryResult (.execute handler sql)))]
     (is (nil? (state a "CREATE SEQUENCE s")))
     (is (nil? (state a (str "CREATE TABLE t (id BIGINT PRIMARY KEY "

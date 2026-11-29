@@ -129,7 +129,7 @@
   (let [outcome (promise)
         runner (future
                  (try
-                   (with-open [_ (execute-query)]
+                   (with-open [^java.sql.ResultSet _ (execute-query)]
                      (deliver outcome :completed))
                    (catch SQLException e
                      (deliver outcome (.getSQLState e)))

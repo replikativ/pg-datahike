@@ -208,7 +208,7 @@
             (when (and (< raw-next-i n)
                        (not (whitespace? (.charAt input raw-next-i))))
               (syntax-error! "tsvector" input next-i "unexpected character"))
-            (recur next-i
+            (recur (long next-i)
                    (update entries lexeme
                            (fn [old] (merge-positions (into (or old []) positions)))))))))))
 
@@ -251,7 +251,7 @@
           \| [{:type :or} (inc i)]
           \( [{:type :lparen} (inc i)]
           \) [{:type :rparen} (inc i)]
-          \< (let [end (.indexOf input ">" (inc i))]
+          \< (let [end (.indexOf input ">" (int (inc i)))]
                (when (neg? end)
                  (syntax-error! "tsquery" input i "unterminated phrase operator"))
                (let [body (subs input (inc i) end)
