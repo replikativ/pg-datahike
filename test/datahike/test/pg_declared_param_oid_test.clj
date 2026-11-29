@@ -827,6 +827,74 @@
             (send-msg! out \Q (cstr "ROLLBACK"))
             (read-until-ready in)))))))
 
+(deftest read-committed-portal-retains-bind-view
+  (simple "CREATE TABLE rc_protocol (v int)")
+  (simple "INSERT INTO rc_protocol VALUES (0)")
+  (with-conn
+    (fn [in out]
+      (send-msg! out \Q (cstr "BEGIN"))
+      (read-until-ready in)
+      (send-msg! out \P (ba (cstr "s") (cstr "SELECT v FROM rc_protocol") [:i16 0]))
+      (send-msg! out \S (byte-array 0))
+      (read-until-ready in)
+      (simple "UPDATE rc_protocol SET v = 1")
+      (send-msg! out \B (bind-body "s" []))
+      (send-msg! out \H (byte-array 0))
+      (is (= \2 (ffirst (read-until-tags in #{\2 \E}))))
+      (simple "UPDATE rc_protocol SET v = 2")
+      (send-msg! out \E (ba (cstr "") [:i32 0]))
+      (send-msg! out \S (byte-array 0))
+      (is (= [["1"]] (:rows (decode (read-until-ready in)))))
+      (send-msg! out \Q (cstr "SELECT v FROM rc_protocol"))
+      (is (= [["2"]] (:rows (decode (read-until-ready in)))))
+      (send-msg! out \Q (cstr "ROLLBACK"))
+      (read-until-ready in))))
+
+(deftest read-committed-locking-portal-rechecks-its-candidates
+  (simple "CREATE TABLE rc_portal_lock (id int PRIMARY KEY, v int)")
+  (doseq [[predicate mode peer expected]
+          [["id = 1" "UPDATE" "UPDATE rc_portal_lock SET v = 2 WHERE id = 1" [["2"]]]
+           ["v = 1" "UPDATE" "UPDATE rc_portal_lock SET v = 2 WHERE id = 1" []]
+           ["v = 1" "KEY SHARE" "UPDATE rc_portal_lock SET v = 2 WHERE id = 1" [["1"]]]
+           ["id = 1" "UPDATE" "DELETE FROM rc_portal_lock WHERE id = 1" []]
+           ["v = 1" "UPDATE" "INSERT INTO rc_portal_lock VALUES (2,1)" [["1"]]]]]
+    (simple "DELETE FROM rc_portal_lock")
+    (simple "INSERT INTO rc_portal_lock VALUES (1,1)")
+    (with-conn
+      (fn [in out]
+        (send-msg! out \Q (cstr "BEGIN"))
+        (read-until-ready in)
+        (send-msg! out \P (ba (cstr "s")
+                              (cstr (str "SELECT v FROM rc_portal_lock WHERE " predicate " FOR " mode))
+                              [:i16 0]))
+        (send-msg! out \B (bind-body "s" []))
+        (send-msg! out \H (byte-array 0))
+        (is (= \2 (first (last (read-until-tags in #{\2 \E})))))
+        (is (nil? (:error (simple peer))))
+        (send-msg! out \E (ba (cstr "") [:i32 0]))
+        (send-msg! out \S (byte-array 0))
+        (let [result (decode (read-until-ready in))]
+          (is (nil? (:error result)) (pr-str [predicate mode peer result]))
+          (is (= expected (vec (:rows result))) (pr-str [predicate mode peer result])))
+        (send-msg! out \Q (cstr "ROLLBACK"))
+        (read-until-ready in)))))
+
+(deftest read-committed-bind-revalidates-fresh-catalog
+  (simple "CREATE TABLE rc_replan (v int)")
+  (with-conn
+    (fn [in out]
+      (send-msg! out \P (ba (cstr "s") (cstr "SELECT * FROM rc_replan") [:i16 0]))
+      (send-msg! out \S (byte-array 0))
+      (read-until-ready in)
+      (send-msg! out \Q (cstr "BEGIN"))
+      (read-until-ready in)
+      (is (nil? (:error (simple "ALTER TABLE rc_replan ADD COLUMN extra int"))))
+      (send-msg! out \B (bind-body "s" []))
+      (send-msg! out \S (byte-array 0))
+      (is (= "0A000" (get-in (decode (read-until-ready in)) [:error \C])))
+      (send-msg! out \Q (cstr "ROLLBACK"))
+      (read-until-ready in))))
+
 (deftest undeclared-param-still-defaults-to-text
   (testing "a 0 slot resolves to TEXT — never 0, which sends asyncpg into
             infinite type introspection"

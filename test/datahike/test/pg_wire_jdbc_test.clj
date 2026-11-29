@@ -20,6 +20,7 @@
   (:require [clojure.test :refer [deftest testing is use-fixtures]]
             [clojure.string :as str]
             [datahike.api :as d]
+            [datahike.pg.read-view :as read-view]
             [datahike.pg.server :as pg])
   (:import [datahike.pg PgParamCodec PgWireServer PgWireServer$PgProtocolException
             PgWireServer$QueryHandlerFactory]
@@ -775,6 +776,77 @@
   (with-open [rs (.executeQuery statement sql)]
     (when (.next rs) (.getInt rs 1))))
 
+(deftest read-committed-commands-see-peers-and-own-writes
+  (with-open [a (open {}) b (open {})
+              reader (.createStatement a) writer (.createStatement b)]
+    (.execute writer "CREATE SEQUENCE read_view_seq START 100")
+    (doseq [mode ["simple" "extended"]]
+      (with-open [client (open {:preferQueryMode mode}) stmt (.createStatement client)]
+        (.executeUpdate writer "UPDATE t SET age = 30 WHERE id = 1")
+        (.execute stmt "BEGIN")
+        (let [age "SELECT age FROM t WHERE id = 1"
+              own "SELECT age FROM t WHERE id = 101"]
+          (is (= 30 (scalar-int stmt age)))
+          (.execute stmt "INSERT INTO t(id, age) VALUES (101, nextval('read_view_seq'))")
+          (let [allocated (scalar-int stmt own)]
+            (.execute stmt "SAVEPOINT sp")
+            (.executeUpdate stmt "UPDATE t SET age = 90 WHERE id = 101")
+            (.executeUpdate writer "INSERT INTO t(id, age) VALUES (102, 44)")
+            (is (= 44 (scalar-int stmt "SELECT age FROM t WHERE id = 102")))
+            (.executeUpdate writer "UPDATE t SET age = 39 WHERE id = 1")
+            (.execute stmt "DECLARE held CURSOR FOR SELECT age FROM t WHERE id = 1")
+            (.executeUpdate writer "UPDATE t SET age = 42 WHERE id = 1")
+            (is (= 39 (scalar-int stmt "FETCH NEXT FROM held")))
+            (is (= 42 (scalar-int stmt age)))
+            (is (= 90 (scalar-int stmt own)))
+            (is (nil? (scalar-int writer own)))
+            (.execute stmt "ROLLBACK TO sp")
+            (is (= allocated (scalar-int stmt own)))
+            (is (= 42 (scalar-int stmt age)))
+            (is (= (inc allocated) (scalar-int reader "SELECT nextval('read_view_seq')")))
+            (.execute stmt "ROLLBACK")
+            (.executeUpdate writer "DELETE FROM t WHERE id = 102")))))))
+
+(deftest read-committed-composite-key-overlay
+  (with-open [a (open {}) b (open {})
+              reader (.createStatement a) writer (.createStatement b)]
+    (.execute writer "CREATE TABLE rc_composite (x int, y int, PRIMARY KEY (x, y))")
+    (.execute reader "BEGIN")
+    (.executeUpdate reader "INSERT INTO rc_composite VALUES (1,2)")
+    (.executeUpdate writer "INSERT INTO rc_composite VALUES (3,4)")
+    (is (= 2 (scalar-int reader "SELECT y FROM rc_composite WHERE x = 1")))
+    (is (= 4 (scalar-int reader "SELECT y FROM rc_composite WHERE x = 3")))
+    (.execute reader "ROLLBACK")))
+
+(deftest frozen-row-references-follow-their-private-entities
+  (d/transact *datahike-conn* [{:db/ident :t/link :db/valueType :db.type/ref
+                                :db/cardinality :db.cardinality/one}])
+  (let [basis (d/db *datahike-conn*)
+        ops [{:db/id "parent" :t/id 101}
+             {:db/id "child" :t/id 102 :t/link "parent"}]
+        own (d/with basis ops)
+        peer (d/transact *datahike-conn* [{:db/id "other" :t/id 103}])
+        view (read-view/materialize (:db-after peer) (read-view/append-report [] ops own)
+                                    (:db-after own))]
+    (is (= (get-in own [:tempids "parent"]) (get-in peer [:tempids "other"])))
+    (is (= 101 (:t/id (:t/link (d/entity view [:t/id 102])))))
+    (is (not= (:db/id (d/entity view [:t/id 101])) (:db/id (d/entity view [:t/id 103]))))
+    (is (= 103 (:t/id (d/entity (d/db *datahike-conn*) [:t/id 103]))))))
+
+(deftest read-committed-read-of-materialized-upsert
+  (doseq [mode ["simple" "extended"]]
+    (with-open [a (open {:preferQueryMode mode}) b (open {})
+                reader (.createStatement a) writer (.createStatement b)]
+      (.executeUpdate writer "UPDATE t SET age = 25 WHERE id = 2")
+      (.execute reader "BEGIN")
+      (.executeUpdate reader "INSERT INTO t (id, age) VALUES (1, 51) ON CONFLICT (id) DO UPDATE SET age = EXCLUDED.age")
+      (.executeUpdate writer "UPDATE t SET age = 27 WHERE id = 2")
+      (is (= 51 (scalar-int reader "SELECT age FROM t WHERE id = 1")))
+      (is (= 27 (scalar-int reader "SELECT age FROM t WHERE id = 2")))
+      ;; The read has no authority to validate the buffered arbitration.
+      (is (= "40001" (try (.execute reader "COMMIT") nil
+                          (catch SQLException e (.getSQLState e))))))))
+
 (deftest repeatable-read-locks-the-snapshot-row-version
   (doseq [mode ["simple" "extended"]]
     (testing mode
@@ -796,7 +868,10 @@
           (is (= 31 (scalar-int reader age)))
           ;; Conflict is per tuple, including writes to a different column.
           (doseq [sql ["UPDATE t SET name = 'stale' WHERE id = 1 RETURNING age"
-                       "DELETE FROM t WHERE age = 31 RETURNING age"]]
+                       "DELETE FROM t WHERE age = 31 RETURNING age"
+                       "SELECT id FROM t WHERE id = 1 FOR UPDATE"
+                       "SELECT id FROM t WHERE id = 1 FOR UPDATE NOWAIT"
+                       "SELECT id FROM t WHERE id = 1 FOR UPDATE SKIP LOCKED"]]
             (is (= "40001" (try (.execute reader sql) nil
                                 (catch SQLException e (.getSQLState e)))))
             (.execute reader "ROLLBACK TO before_first_read"))
@@ -807,6 +882,8 @@
           (.executeUpdate writer "UPDATE t SET age = 33 WHERE id = 1")
           (is (= 1 (.executeUpdate reader "UPDATE t SET name = 'fresh' WHERE id = 2")))
           (is (= 32 (scalar-int reader age)))
+          ;; LIMIT stops the lock node before the stale lower-numbered row.
+          (is (= 3 (scalar-int reader "SELECT id FROM t ORDER BY id DESC LIMIT 1 FOR UPDATE")))
           (is (= 0 (.executeUpdate reader "DELETE FROM t WHERE age = 33 AND id = 1")))
           (.execute reader "COMMIT"))))))
 
@@ -828,6 +905,7 @@
     (.executeUpdate reader "INSERT INTO t (id, age) VALUES (101, 10)")
     (.executeUpdate writer "INSERT INTO t (id, age) VALUES (102, 20)")
     (.executeUpdate writer "UPDATE t SET age = 21 WHERE id = 102")
+    (is (= 101 (scalar-int reader "SELECT id FROM t WHERE id = 101 FOR UPDATE")))
     (is (= 1 (.executeUpdate reader "UPDATE t SET age = 11 WHERE id = 101")))
     (.execute reader "COMMIT")
     (is (= 11 (scalar-int writer "SELECT age FROM t WHERE id = 101")))

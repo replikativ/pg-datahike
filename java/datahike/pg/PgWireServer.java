@@ -258,6 +258,17 @@ public final class PgWireServer {
         /** Acquire the transaction snapshot needed for Bind and parameter input. */
         default void bindSnapshot(String sql, int parameterCount) {}
 
+        /** Return the command view to retain with a row-producing portal. */
+        default Object bindSnapshot(String sql, int parameterCount, Object parsed) {
+            bindSnapshot(sql, parameterCount);
+            return null;
+        }
+
+        /** Execute against the view established by PortalStart at Bind. */
+        default QueryResult executePortal(Object parsed, Object[] params, Object snapshot) {
+            return executePrepared(parsed, params);
+        }
+
         /**
          * The query string now being executed, as the client submitted
          * it. PostgreSQL calls this {@code debug_query_string}, and
@@ -459,6 +470,7 @@ public final class PgWireServer {
         final PreparedStmt stmt;
         /** The plan is pinned at Bind; later statement invalidation cannot replace it. */
         final Object parsed;
+        Object snapshot;
         final QueryResult resultDescription;
         /** 1-indexed; element 0 unused. A {@code null} element is SQL NULL. */
         final Object[] boundParams;
@@ -480,9 +492,10 @@ public final class PgWireServer {
         boolean complete;
         String completionTag;
 
-        Portal(PreparedStmt stmt, Object[] boundParams, short[] resultFormats) {
+        Portal(PreparedStmt stmt, Object[] boundParams, short[] resultFormats, Object snapshot) {
             this.stmt = stmt;
             this.parsed = stmt.parsed;
+            this.snapshot = snapshot;
             this.resultDescription = stmt.resultDescription;
             this.boundParams = boundParams;
             this.resultFormats = resultFormats;
@@ -2494,7 +2507,6 @@ public final class PgWireServer {
             throw new PgProtocolException("42P03",
                 "cursor \"" + portalName + "\" already exists");
         }
-        revalidatePrepared(stmt, handler);
 
         // Parameter format codes: 0 codes = all text, 1 code = apply to
         // all, N codes = one per param.
@@ -2515,7 +2527,10 @@ public final class PgWireServer {
                 + " parameters, but prepared statement \"" + stmtName
                 + "\" requires " + stmt.paramOids.length);
         }
-        handler.bindSnapshot(stmt.sql, numParams);
+        Object snapshot = handler.bindSnapshot(stmt.sql, numParams, stmt.parsed);
+        // Revalidate using the command's fresh catalog view. Parameter OIDs
+        // are fixed at Parse and do not change during revalidation.
+        revalidatePrepared(stmt, handler);
         // 1-indexed so ParamRef{idx=N} → bound[N]. Length = numParams + 1,
         // index 0 stays null.
         Object[] bound = new Object[numParams + 1];
@@ -2555,7 +2570,7 @@ public final class PgWireServer {
             resultFormats = new short[0];
         }
 
-        portals.put(portalName, new Portal(stmt, bound, resultFormats));
+        portals.put(portalName, new Portal(stmt, bound, resultFormats, snapshot));
 
         out.writeByte('2'); // BindComplete
         out.writeInt(4);
@@ -2706,7 +2721,11 @@ public final class PgWireServer {
             // string, and leaving a previous Simple Query's string in
             // place would misreport it.
             handler.setQueryString(portal.stmt.sql);
-            result = handler.executePrepared(portal.parsed, portal.boundParams);
+            Object snapshot = portal.snapshot;
+            // The handler materializes its result eagerly. Suspended portals
+            // retain rows in activeResult; a spent or failed one needs no DB.
+            portal.snapshot = null;
+            result = handler.executePortal(portal.parsed, portal.boundParams, snapshot);
             // Clear any interrupt bit left by the safety-net cancel path.
             Thread.interrupted();
             if (result != null && result.error == null && result.returnsRows()) {
