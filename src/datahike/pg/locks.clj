@@ -109,6 +109,14 @@
                            :else (update-in m [lock-key holder-key :count] dec)))))]
      (not= before after))))
 
+(defn transaction-holds
+  "Snapshot this session's transaction-level advisory holds at SAVEPOINT."
+  [session-id]
+  (into #{} (for [[key holders] @advisory-locks
+                  [[sid xact? mode]] holders
+                  :when (and (= sid session-id) xact?)]
+              [key mode])))
+
 (defn release-advisory-locks!
   "Release advisory locks owned by `session-id`, within `scope`:
 
@@ -119,20 +127,23 @@
                transaction ends
      :all      every one of them (connection close, DISCARD ALL)
 
+   For :xact, retained contains [key mode] holds from a savepoint.
    The legacy boolean arity means `:xact` when true, `:all` when false."
   ([session-id] (release-advisory-locks! session-id :all))
-  ([session-id scope]
+  ([session-id scope] (release-advisory-locks! session-id scope #{}))
+  ([session-id scope retained]
    (let [scope (case scope true :xact false :all scope)
-         match? (fn [[sid xact? _mode]]
+         match? (fn [key [sid xact? mode]]
                   (and (= sid session-id)
-                       (case scope :xact xact? :session (not xact?) true)))
-         any? (fn [m] (some (fn [[_k holders]] (some match? (keys holders))) m))]
+                       (case scope :xact (and xact? (not (contains? retained [key mode])))
+                             :session (not xact?) true)))
+         any? (fn [m] (some (fn [[key holders]] (some #(match? key %) (keys holders))) m))]
      (when (any? @advisory-locks)
        (swap! advisory-locks
               (fn [m]
                 (persistent!
                  (reduce (fn [out [k holders]]
-                           (let [kept (into {} (remove (fn [[hk _]] (match? hk))) holders)]
+                           (let [kept (into {} (remove (fn [[hk _]] (match? k hk))) holders)]
                              (if (seq kept) (assoc! out k kept) out)))
                          (transient {}) m))))))))
 

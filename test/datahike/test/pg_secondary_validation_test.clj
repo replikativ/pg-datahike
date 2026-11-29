@@ -375,6 +375,9 @@
       (is (= "0A000"
              (sqlstate
               "CREATE INDEX secondary_bad_body_btree ON secondary_bad (body)")))
+      (is (= "25P02" (sqlstate "SELECT 1")))
+      (result "ROLLBACK")
+      (result "BEGIN")
       (is (= "0A000"
              (sqlstate
               (str "CREATE INDEX secondary_bad_vector_tx ON secondary_bad "
