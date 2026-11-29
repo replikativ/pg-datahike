@@ -35,14 +35,13 @@
    — useful when the connection has `SET datahike.{valid_at,as_of}`
    pinned and a single query wants the unfiltered view.
 
-   The preprocessor is char-based (not token-based) because it runs
-   BEFORE the main SQL tokenization + rewrite pipeline; it operates
-   on the raw SQL string so the downstream parser never sees the
-   non-standard `FOR <AXIS>` keywords."
+   Locate FOR keywords with the SQL classifier's tokenizer, then strip
+   temporal clauses from the original SQL by source position."
   (:require [clojure.string :as str]
             [datahike.pg.datetime.carrier :as carrier]
             [datahike.pg.datetime.in :as datetime-in]
-            [datahike.pg.sql.cast :as sql-cast]))
+            [datahike.pg.sql.cast :as sql-cast]
+            [datahike.pg.sql.classify :as classify]))
 
 ;; ===========================================================================
 ;; Low-level scanning helpers
@@ -178,30 +177,6 @@
 ;; FOR <AXIS> clause finder
 ;; ===========================================================================
 
-(defn- skip-non-temporal
-  "Walk past content the FOR-axis scanner shouldn't peek into: string
-   literals, quoted identifiers, line comments, block comments.
-   Returns next index, or `i` if nothing to skip."
-  ^long [^String s ^long i]
-  (let [n (.length s)
-        c (when (< i n) (.charAt s i))]
-    (cond
-      (nil? c) i
-      (= \' c) (skip-string s i \')
-      (= \" c) (skip-string s i \")
-      (and (= \- c) (< (inc i) n) (= \- (.charAt s (inc i))))
-      (loop [j (+ i 2)]
-        (cond (>= j n) j
-              (= \newline (.charAt s j)) (inc j)
-              :else (recur (inc j))))
-      (and (= \/ c) (< (inc i) n) (= \* (.charAt s (inc i))))
-      (loop [j (+ i 2)]
-        (cond (>= j n) j
-              (and (< (inc j) n) (= \* (.charAt s j)) (= \/ (.charAt s (inc j))))
-              (+ j 2)
-              :else (recur (inc j))))
-      :else i)))
-
 (defn- parse-for-axis-spec
   "At index `start` (positioned at `FOR`), try to recognise a `FOR
    <AXIS> <spec>` or `FOR ALL <AXIS>` clause for the given `axis`
@@ -294,30 +269,12 @@
     [end spec]))
 
 (defn- find-for-axis
-  "Scan `sql` from the start for the next clause matched by `parse-fn`.
-   `parse-fn` is one of `parse-for-valid-time-spec` /
-   `parse-for-system-time-spec`. Returns `[start end spec]` on first
-   match or `nil` if none found. `start` is the position of the `FOR`
-   keyword; `end` is just past the spec; `spec` is the parsed-spec
-   map."
   [^String sql parse-fn]
-  (let [n (.length sql)]
-    (loop [i 0]
-      (cond
-        (>= i n) nil
-        :else
-        (let [j (skip-non-temporal sql i)]
-          (if (not= j i)
-            (recur j)
-            (cond
-              (and (or (Character/isLetter (.charAt sql i)) (= \_ (.charAt sql i)))
-                   ;; Word-boundary on the left
-                   (or (zero? i) (not (word-char? (.charAt sql (dec i))))))
-              (if-let [[end spec] (parse-fn sql i)]
-                [i end spec]
-                (let [[wend _] (read-word sql i)]
-                  (recur (long wend))))
-              :else (recur (inc i)))))))))
+  (some (fn [{:keys [type text pos]}]
+          (when (and (= :ident type) (.equalsIgnoreCase "for" text))
+            (when-let [[end spec] (parse-fn sql pos)]
+              [pos end spec])))
+        (classify/tokenize sql)))
 
 (defn- find-for-valid-time [^String sql]
   (find-for-axis sql parse-for-valid-time-spec))
