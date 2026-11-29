@@ -10337,16 +10337,16 @@
    PostgreSQL treats this context like an INSERT target list (unlike a
    standalone VALUES relation): same-level SRFs advance in lockstep, shorter
    results are NULL-padded, and an all-empty level produces no input row."
-  [row-exprs eval-fn]
+  [row-exprs eval-arg eval-scalar]
   (let [cells (mapv (fn [e]
                       (if (target-list-srf? e)
                         (let [tf (net.sf.jsqlparser.statement.select.TableFunction.
                                   ^Function e)
-                              materialized (materialize-table-function tf eval-fn nil)]
+                              materialized (materialize-table-function tf eval-arg nil)]
                           {:set-values (mapv first (:rows materialized))})
                         {:scalar-value
                          (try
-                           (eval-fn e)
+                           (eval-scalar e)
                            (catch Exception ex
                              ;; Constant/expression failures belong to row
                              ;; execution, not translation. Keeping the error
@@ -10663,10 +10663,17 @@
 
       ;; Normal INSERT with VALUES
       (and (instance? Values select) (seq col-names))
-      (let [ev (fn [e]
-                 (if (timezone-value-expression? e)
-                   (deferred-const-value e schema db)
-                   (extract-value e schema db)))
+      (let [eval-arg (fn [e]
+                       (if (timezone-value-expression? e)
+                         (deferred-const-value e schema db)
+                         (extract-value e schema db)))
+            ;; A cached VALUES plan may contain the compiled scalar projection.
+            ;; Its result belongs to one execution's statement snapshot.
+            eval-scalar (fn [e]
+                          (if (and (not (literal-catalog-expression? e))
+                                   (expr/contains-subquery? e))
+                            (deferred-const-value e schema db)
+                            (eval-arg e)))
             num-cols (count col-names)
             row-exprs (analysis/values-expression-rows select)
             width (count (first row-exprs))
@@ -10676,7 +10683,7 @@
                 (throw (errors/pg-error :feature-not-supported
                                         {:feature "set-returning expressions with subscripted INSERT targets"})))
             rows (if partial? row-exprs
-                     (vec (mapcat #(expand-insert-values-srfs % ev) row-exprs)))
+                     (vec (mapcat #(expand-insert-values-srfs % eval-arg eval-scalar) row-exprs)))
             _ (if (seq columns)
                 (validate-insert-row-widths! col-names rows)
                 ;; Without an explicit target list PostgreSQL permits a

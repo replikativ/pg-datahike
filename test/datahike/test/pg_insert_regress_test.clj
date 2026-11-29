@@ -66,3 +66,43 @@
                     "(9,'nine'),(1,'one'),(8,'eight'),(2,'two'),"
                     "(7,'seven'),(3,'three'),(6,'six'),(4,'four'),(5,'five') "
                     "RETURNING id,label")))))
+
+(deftest values-subqueries-use-the-executing-statement-snapshot
+  (let [insert "INSERT INTO dest(n) VALUES ((SELECT id FROM src WHERE name='base'))"
+        ok (fn [sql]
+             (let [r (run sql)]
+               (is (nil? (.-error ^PgWireServer$QueryResult r)) sql)))]
+    (ok "CREATE TABLE src (id integer PRIMARY KEY, name varchar UNIQUE)")
+    (ok "CREATE TABLE dest (n integer)")
+    (ok "INSERT INTO src VALUES (1,'base')")
+    (ok insert)
+    (ok "UPDATE src SET id=2 WHERE name='base'")
+    (ok insert)
+    (let [p (.parse *handler* "INSERT INTO dest(n) VALUES (10 + (SELECT id FROM src WHERE name=$1))"
+                    (int-array [1043]))
+          exec (fn [v]
+                 (let [r (.executePrepared *handler* p (object-array [nil v]))]
+                   (is (nil? (.-error ^PgWireServer$QueryResult r)) (.-error ^PgWireServer$QueryResult r))))]
+      (ok "BEGIN")
+      (ok "UPDATE src SET id=3 WHERE name='base'")
+      (ok insert)
+      (exec "base")
+      (exec "missing")
+      (ok "COMMIT"))
+    (is (= [["1"] ["2"] ["3"] ["13"] [nil]] (rows "SELECT n FROM dest ORDER BY n")))))
+
+(deftest prepared-values-subquery-checks-cardinality-at-execution
+  (run "CREATE TABLE vals (n integer)")
+  (run "INSERT INTO vals VALUES (1),(2)")
+  (run "CREATE TABLE result (n integer)")
+  (let [p (.parse *handler* "INSERT INTO result VALUES ((SELECT n FROM vals))" (int-array 0))
+        execute #(.executePrepared *handler* p (object-array [nil]))]
+    (run "BEGIN")
+    (run "DELETE FROM vals WHERE n=2")
+    (is (nil? (.-error ^PgWireServer$QueryResult (execute))))
+    (run "COMMIT")
+    (run "BEGIN")
+    (run "INSERT INTO vals VALUES (2)")
+    (is (= "21000" (.-sqlstate ^PgWireServer$QueryResult (execute))))
+    (run "ROLLBACK")
+    (is (= [["1"]] (rows "SELECT n FROM result")))))
