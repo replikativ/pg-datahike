@@ -7344,7 +7344,7 @@
     (swap! (:where-clauses ctx) conj [(list fn-param) result-var])
     result-var))
 
-(defn- bare-session-value-column? [expr]
+(defn bare-session-value-column? [expr]
   (and (instance? Column expr)
        (nil? (.getTable ^Column expr))
        (contains? #{"current_schema" "current_catalog"

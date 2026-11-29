@@ -3207,7 +3207,7 @@
                            (:insert-source-order parsed) base-db resolve-value))
               candidate (materialize-insert-candidate
                          candidate constraint-plan base-db resolve-value
-                         (empty? before-triggers)
+                         (and (not on-conflict?) (empty? before-triggers))
                          {:plans (or (:insert-shared-assignment-plans parsed)
                                      (first assignment-plans))
                           :source-values source-values})
@@ -3226,7 +3226,8 @@
                 ((:insert-candidate-step parsed)
                  base-db conflict-state candidate
                  (nth (first (:tx-data parsed)) 3 nil)
-                 (when lock-target (partial lock-target (nil? conflict-state)))))
+                 (when lock-target (partial lock-target (nil? conflict-state)))
+                 constraint-plan (empty? before-triggers)))
               next-seen-unique (if on-conflict?
                                  seen-unique
                                  (validate-plain-candidate-unique!
@@ -3296,6 +3297,7 @@
                        & {:keys [tx-wrap] :or {tx-wrap identity}}]
   (try
     (let [table-name (:table parsed)
+          _ (fire-statement-triggers! (d/db conn) table-name :insert :before)
           candidate-db (d/db conn)
           ;; Retain a proof across large batches. The ring can evict the
           ;; beginning before the final arbitration check. Advance the
@@ -3323,12 +3325,11 @@
           ;; row operations on the resulting durable basis; this never runs a
           ;; volatile/default expression again.
           db (materialized-insert-base @verified (d/db conn) parsed)
-          ;; BEFORE ROW triggers see the prepared candidate -- defaults
-          ;; materialised -- and may rewrite or suppress it, so they run
-          ;; ahead of the constraint pass, as ExecBRInsertTriggers does
-          ;; ahead of ExecConstraints.
-          _ (fire-statement-triggers! db table-name :insert :before)
-          fired (fire-row-triggers db table-name (:tx-data prepared) :insert)
+          ;; ON CONFLICT has already fired BEFORE INSERT row triggers on
+          ;; every proposed row, ahead of arbitration.
+          fired (if (= :on-conflict (:insert-mode parsed))
+                  (:tx-data prepared)
+                  (fire-row-triggers db table-name (:tx-data prepared) :insert))
           parsed (note-suppressed parsed (:tx-data prepared) fired)
           tx-data (-> fired
                       (apply-column-constraints table-name db)
@@ -6318,6 +6319,7 @@
        (:query parsed) (seq (:find-aliases parsed))
        (nil? (:enriched-db parsed))
        (not (:execution-materialization? parsed))
+       (not (:bound-working parsed))
        (not (:reparse-with-bound-params? parsed))
        (not (:runtime-subqueries? parsed))
        (nil? (:correlated-subqueries parsed))
@@ -9449,7 +9451,9 @@
                   (if (seq args)
                     (run-param-query q-input #(apply d/q q-input query-db args))
                     (run-param-query q-input #(d/q q-input query-db))))))
-            candidate-results (run-query query-db query in-args)
+            candidate-results (if-let [spec (:bound-working parsed)]
+                                (stmt/bound-working-rows db spec)
+                                (run-query query-db query in-args))
             ;; WHERE-bearing ANN plans now feed their upstream entity relation
             ;; into Proximum before search; the exact SQL predicate still
             ;; rechecks every returned row. Approximate search (or a bounded
@@ -10066,7 +10070,8 @@
       (:in-tx? @tx-state)
       (try
         (let [initial-state @tx-state
-              spec-db (:speculative-db initial-state)
+              _ (fire-statement-triggers! (:speculative-db initial-state) (:table parsed) :insert :before)
+              spec-db (:speculative-db @tx-state)
               source? (contains? parsed :insert-source)
               call-seen (java.util.IdentityHashMap.)
               nextval-resolver (partial session-nextval! conn tx-state session-state)
@@ -10085,11 +10090,10 @@
                          parsed spec-db resolver
                          (when (= :on-conflict (:insert-mode parsed))
                            (conflict-target-locker conn tx-state session-state table-name spec-db)))
-              ;; Same point as the autocommit path: BEFORE ROW triggers
-              ;; see the prepared candidate and may rewrite or suppress
-              ;; it.
-              _ (fire-statement-triggers! spec-db table-name :insert :before)
-              fired (fire-row-triggers spec-db table-name (:tx-data prepared0) :insert)
+              ;; ON CONFLICT has already fired these in the candidate fold.
+              fired (if (= :on-conflict (:insert-mode parsed))
+                      (:tx-data prepared0)
+                      (fire-row-triggers spec-db table-name (:tx-data prepared0) :insert))
               parsed (note-suppressed parsed (:tx-data prepared0) fired)
               prepared (assoc prepared0 :tx-data fired)
               ;; A sequence created inside this transaction reserves into the
