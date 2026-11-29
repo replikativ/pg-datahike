@@ -850,6 +850,31 @@
       (send-msg! out \Q (cstr "ROLLBACK"))
       (read-until-ready in))))
 
+(deftest prepared-point-portal-freezes-peer-and-private-values
+  (simple "CREATE TABLE point_portal (k int PRIMARY KEY, v int)")
+  (simple "INSERT INTO point_portal VALUES (1, 10), (2, 20)")
+  (with-conn
+    (fn [in out]
+      (let [exec (fn [sql]
+                   (send-msg! out \Q (cstr sql))
+                   (decode (read-until-ready in)))]
+        (exec "BEGIN")
+        (exec "UPDATE point_portal SET v = 11 WHERE k = 1")
+        (simple "UPDATE point_portal SET v = 21 WHERE k = 2")
+        (send-msg! out \P (ba (cstr "s") (cstr "SELECT v FROM point_portal WHERE k=$1")
+                              [:i16 1] [:i32 23]))
+        (doseq [[portal k] [["own" "1"] ["peer" "2"]]]
+          (send-msg! out \B (bind-body-formats portal "s" [k] [])))
+        (send-msg! out \S (byte-array 0))
+        (is (nil? (:error (decode (read-until-ready in)))))
+        (exec "UPDATE point_portal SET v = 12 WHERE k = 1")
+        (simple "UPDATE point_portal SET v = 22 WHERE k = 2")
+        (doseq [[portal expected] [["own" "11"] ["peer" "21"]]]
+          (send-msg! out \E (ba (cstr portal) [:i32 0]))
+          (send-msg! out \S (byte-array 0))
+          (is (= [[expected]] (:rows (decode (read-until-ready in))))))
+        (exec "ROLLBACK")))))
+
 (deftest read-committed-locking-portal-rechecks-its-candidates
   (simple "CREATE TABLE rc_portal_lock (id int PRIMARY KEY, v int)")
   (doseq [[predicate mode peer expected]
