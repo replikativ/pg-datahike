@@ -6313,14 +6313,62 @@
            (when-some [id (d/commit-id base)]
              (= id (d/commit-id prior))))))
 
-(defn- refresh-read-view! [base tx-state {:keys [tx-buffer speculative-db read-view-cache]} ordinary-read?]
+(defn- fast-select-shape? [parsed]
+  (and (= :select (:type parsed))
+       (:query parsed) (seq (:find-aliases parsed))
+       (nil? (:enriched-db parsed))
+       (not (:execution-materialization? parsed))
+       (not (:reparse-with-bound-params? parsed))
+       (not (:runtime-subqueries? parsed))
+       (nil? (:correlated-subqueries parsed))
+       (nil? (:compound-exprs parsed))
+       (nil? (:window-specs parsed))
+       (nil? (:project-set parsed))
+       (nil? (:for-update parsed))
+       (not (:has-aggregates? parsed))
+       (not (:has-distinct? parsed))
+       (nil? (:limit parsed)) (nil? (:offset parsed))
+       (nil? (:sql-limit parsed)) (nil? (:sql-offset parsed))
+       (nil? (:sql-order-by parsed))
+       (nil? (:sub-results parsed))
+       (nil? (::temporal-override parsed))))
+
+(defn- materialize-point-fallback [base buffer speculative]
+  (try (read-view/materialize base buffer speculative)
+       (catch Exception e
+         (let [[code message fields] (errors/classify-exception e)]
+           (throw (PgWireServer$PgProtocolException. code message fields))))))
+
+(def ^:private ^:dynamic *point-view*
+  "Frozen facts for this portal's compiled point read. General execution
+   uses the complete command view retained with the portal."
+  nil)
+
+(defn- bind-point-view [base tx-state {:keys [tx-buffer speculative-db point-cache]} parsed]
+  (when (and (fast-select-shape? parsed)
+             (= :write (:schema-flexibility (dbi/-config base)))
+             (identical? (:schema base) (:schema speculative-db)))
+    (when-let [plan (read-view/point-plan parsed (:schema base))]
+      (let [column (:column plan)
+            [prior attr changes] point-cache
+            changes (if (and (identical? tx-buffer prior) (= column attr))
+                      changes
+                      (let [index (read-view/column-changes tx-buffer speculative-db column)]
+                        (swap! tx-state assoc :point-cache [tx-buffer column index])
+                        index))]
+        (when changes
+          (read-view/->PointView base parsed plan changes
+                                 (delay (materialize-point-fallback base tx-buffer speculative-db))))))))
+
+(defn- refresh-read-view! [base tx-state {:keys [tx-buffer speculative-db read-view-cache] :as state} ordinary-read? parsed]
   (if (and (seq tx-buffer) (read-view/covered? tx-buffer))
     (let [[prior-db prior-buffer prior-view] read-view-cache]
       (if (and (identical? tx-buffer prior-buffer) (same-committed-basis? base prior-db ordinary-read?))
         prior-view
-        (let [view (read-view/materialize base tx-buffer speculative-db)]
-          (swap! tx-state assoc :read-view-cache [base tx-buffer view])
-          view)))
+        (or (when (and parsed ordinary-read?) (bind-point-view base tx-state state parsed))
+            (let [view (read-view/materialize base tx-buffer speculative-db)]
+              (swap! tx-state assoc :read-view-cache [base tx-buffer view])
+              view))))
     (do (rebase-onto! base tx-state) nil)))
 
 (defn- reads-command-view? [sql]
@@ -6337,28 +6385,30 @@
 (defn- read-command-db
   "Select the command view. A parsed SELECT passes nil for SQL at Bind.
    Classify the first token only if a new commit might affect this read."
-  [conn tx-state session-state override sql]
-  (let [{:keys [in-tx? aborted? begin-max-tx speculative-db] :as state} @tx-state
-        eligible? (and in-tx? (not aborted?) begin-max-tx
-                       (not *snapshot-db*) (not *portal-read-db*) (not *nested-statement?*)
-                       (not (transaction-snapshot? tx-state session-state))
-                       (not (:origin-db speculative-db))
-                       (not (:branch @session-state)) (not (:commit-id @session-state)))
-        base (when eligible? (d/db conn))
-        view (when (and base (> (long (:max-tx base)) (long begin-max-tx))
-                        (or (nil? sql) (reads-command-view? sql)))
+  ([conn tx-state session-state override sql]
+   (read-command-db conn tx-state session-state override sql nil))
+  ([conn tx-state session-state override sql parsed]
+   (let [{:keys [in-tx? aborted? begin-max-tx speculative-db] :as state} @tx-state
+         eligible? (and in-tx? (not aborted?) begin-max-tx
+                        (not *snapshot-db*) (not *portal-read-db*) (not *nested-statement?*)
+                        (not (transaction-snapshot? tx-state session-state))
+                        (not (:origin-db speculative-db))
+                        (not (:branch @session-state)) (not (:commit-id @session-state)))
+         base (when eligible? (d/db conn))
+         view (when (and base (> (long (:max-tx base)) (long begin-max-tx))
+                         (or (nil? sql) (reads-command-view? sql)))
                ;; A rematerialized overlay has its own txInstant. Temporal
                ;; reads must retain their original basis selection semantics.
-               (try (refresh-read-view! base tx-state state
-                                        (and (nil? override)
-                                             (not-any? @session-state
-                                                       [:as-of :since :history :valid-at :valid-between])))
-                    (catch Exception e
-                      (let [[code message fields] (errors/classify-exception e)]
-                        (throw (PgWireServer$PgProtocolException. code message fields))))))]
-    (if view
-      (if override (apply-temporal view session-state override) view)
-      (statement-read-db conn tx-state session-state override))))
+                (try (let [ordinary? (and (nil? override)
+                                          (not-any? @session-state
+                                                    [:as-of :since :history :valid-at :valid-between]))]
+                       (refresh-read-view! base tx-state state ordinary? parsed))
+                     (catch Exception e
+                       (let [[code message fields] (errors/classify-exception e)]
+                         (throw (PgWireServer$PgProtocolException. code message fields))))))]
+     (if view
+       (if override (apply-temporal view session-state override) view)
+       (statement-read-db conn tx-state session-state override)))))
 
 (defn- nested-executor
   "The `run a statement` primitive a routine body needs: this handler,
@@ -7618,7 +7668,7 @@
                       :tx-options {}
                       :ddl-version 0
                       :owned-locks #{})
-               (dissoc :speculative-db :read-view-cache :snapshot-pending? :transaction-snapshot
+               (dissoc :speculative-db :read-view-cache :point-cache :snapshot-pending? :transaction-snapshot
                        :transaction-time
                        :temp-tables-before
                        :local-sequence-reservations
@@ -8769,7 +8819,7 @@
 
 (def ^:private fast-select-cache
   "CompiledStatement prototype (tier-1 SELECT): [(identity parsed)] →
-   {:schema <schema object> :exec (fn [db bound] QueryResult)} | ::none.
+   {:schema <schema object> :exec (fn [db bound point-view] QueryResult)} | ::none.
    Compiled on first Execute; revalidated against the live schema object
    (DDL mints a new schema map → recompile)."
   (pg-cache/bounded-cache 512))
@@ -8779,24 +8829,7 @@
    ParamRef argument template + precomputed result shape. Returns nil when
    the statement needs the general exec-select machinery."
   [parsed db]
-  (when (and (= :select (:type parsed))
-             (:query parsed) (seq (:find-aliases parsed))
-             (nil? (:enriched-db parsed))
-             (not (:execution-materialization? parsed))
-             (not (:reparse-with-bound-params? parsed))
-             (not (:runtime-subqueries? parsed))
-             (nil? (:correlated-subqueries parsed))
-             (nil? (:compound-exprs parsed))
-             (nil? (:window-specs parsed))
-             (nil? (:project-set parsed))
-             (nil? (:for-update parsed))
-             (not (:has-aggregates? parsed))
-             (not (:has-distinct? parsed))
-             (nil? (:limit parsed)) (nil? (:offset parsed))
-             (nil? (:sql-limit parsed)) (nil? (:sql-offset parsed))
-             (nil? (:sql-order-by parsed))
-             (nil? (:sub-results parsed))
-             (nil? (::temporal-override parsed)))
+  (when (fast-select-shape? parsed)
     (let [query (:query parsed)
           in-args (vec (:in-args parsed))
           aliases (:find-aliases parsed)
@@ -8819,7 +8852,7 @@
       (when (pos? keep-n)
         {:schema (dbi/-schema db)
          :exec
-         (fn [db bound]
+         (fn [db bound point-view]
            (binding [regoid/*db* db
                      regoid/*relation-db* db
                      params/*runtime-db* db]
@@ -8831,7 +8864,9 @@
                             (cond-> query
                               (and *max-result-rows* (empty? (:with query)))
                               (assoc :limit (inc *max-result-rows*))))
-                   res (run-param-query q-input #(apply d/q q-input db args))
+                   res (if point-view
+                         (read-view/point-rows point-view (peek args))
+                         (run-param-query q-input #(apply d/q q-input db args)))
                    rows (if (pos? hidden)
                           (mapv #(subvec (vec %) 0 keep-n) res)
                           res)
@@ -8897,7 +8932,7 @@
    through to the full execute path (which is always semantically safe —
    this lane only ever handles plain autocommit reads with no temporal or
    session modifiers). Any exception falls back to the general path."
-  [conn parsed bound session-state tx-state on-query]
+  [conn parsed bound session-state tx-state on-query point-view]
   (when (map? parsed)
     (let [k [(pg-cache/identity-key parsed)]
           entry (.get ^java.util.Map fast-select-cache k)]
@@ -8924,7 +8959,7 @@
                                 e)))]
                 (when entry
                   (when on-query (on-query (:sql parsed)))
-                  ((:exec entry) db bound)))))
+                  ((:exec entry) db bound point-view)))))
           ;; Returning nil sends the statement down the full path, which
           ;; RUNS IT AGAIN. That is right for "this lane cannot plan
           ;; that shape" -- and the two lanes do word some PostgreSQL
@@ -16313,15 +16348,21 @@
       (bindSnapshot [this sql parameter-count parsed]
         (.bindSnapshot this sql parameter-count)
         (when (contains? #{:select :set-operation :full-join} (:type parsed))
-          (let [db (read-command-db conn tx-state session-state (::temporal-override parsed) nil)]
+          (let [db (read-command-db conn tx-state session-state (::temporal-override parsed) nil
+                                    (when-not (:for-update parsed) parsed))]
             (if (and (:for-update parsed) (identical? db (:speculative-db @tx-state)))
               (vary-meta db assoc ::read-view/basis-tx (:begin-max-tx @tx-state)
                          ::read-view/base-eid (::read-view/base-eid (meta (:tx-buffer @tx-state))))
               db))))
 
       (executePortal [this parsed bound snapshot]
-        (binding [*portal-read-db* snapshot]
-          (.executePrepared this parsed bound)))
+        (if (instance? datahike.pg.read_view.PointView snapshot)
+          (let [matches? (identical? parsed (:parsed snapshot))]
+            (binding [*point-view* (when matches? snapshot)
+                      *portal-read-db* (if matches? (:base snapshot) @(:full snapshot))]
+              (.executePrepared this parsed bound)))
+          (binding [*portal-read-db* snapshot]
+            (.executePrepared this parsed bound))))
 
       (parse [this sql param-oids]
         (acquire-first-snapshot! conn tx-state session-state sql :parse)
@@ -16621,7 +16662,8 @@
         ;; transaction committed at Sync (commitImplicit) — making a
         ;; pipelined group (executemany / JDBC batch) atomic.
         (acquire-first-snapshot! conn tx-state session-state (:sql parsed) :execute)
-        (let [read? (contains? #{:select :set-operation :full-join} (:type parsed))
+        (let [point-view *point-view*
+              read? (contains? #{:select :set-operation :full-join} (:type parsed))
               db (if read?
                    (read-command-db conn tx-state session-state (::temporal-override parsed) nil)
                    (statement-read-db conn tx-state session-state (::temporal-override parsed)))
@@ -16640,7 +16682,8 @@
                           (when (:in-tx? @tx-state)
                             (swap! tx-state assoc :aborted? true))
                           (throw e))))]
-          (binding [*portal-read-db* (when read? db)
+          (binding [*point-view* nil
+                    *portal-read-db* (when read? db)
                     catalog-basis/*capture-cache* (or catalog-basis/*capture-cache*
                                                       (java.util.IdentityHashMap.))
                     regoid/*db* db
@@ -16667,15 +16710,19 @@
             (or
              ;; Tier-1 compiled lane: plain autocommit SELECT with no
              ;; session modifiers runs its compiled executor directly.
-             (fast-select-prepared conn parsed bound session-state tx-state on-query)
-             (binding [*cached-parsed* parsed
-                       *cached-bound* bound
+             (fast-select-prepared conn parsed bound session-state tx-state on-query point-view)
+             ;; The general executor must receive the complete Bind-time view.
+             (let [full-db (if point-view @(:full point-view) db)]
+               (binding [*portal-read-db* (when read? full-db)
+                         regoid/*db* full-db
+                         *cached-parsed* parsed
+                         *cached-bound* bound
                        ;; Translator/evaluator parameter vectors are 0-based;
                        ;; *cached-bound* retains the wire protocol's unused
                        ;; slot 0 for ParamRef substitution.
-                       params/*bound-params* (vec (rest bound))
-                       *implicit-tx-group* (if *nested-statement?* *implicit-tx-group* :extended)]
-               (.execute this (or (:sql parsed) "")))))))
+                         params/*bound-params* (vec (rest bound))
+                         *implicit-tx-group* (if *nested-statement?* *implicit-tx-group* :extended)]
+                 (.execute this (or (:sql parsed) ""))))))))
 
       (executeInGroup [this sql]
         (.executeInGroup this sql false))

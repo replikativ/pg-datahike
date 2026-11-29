@@ -843,6 +843,45 @@
                                         cutoff "' WHERE id = 1")))))
     (.execute reader "ROLLBACK")))
 
+(deftest prepared-point-read-follows-private-and-committed-rows
+  (with-open [client (open {:prepareThreshold "1"}) peer (open {})
+              writer (.createStatement peer) own (.createStatement client)]
+    (.execute writer "CREATE TABLE points (k int PRIMARY KEY, v int)")
+    (.execute writer "INSERT INTO points VALUES (1, 10), (2, 20)")
+    (with-open [lookup (.prepareStatement client "SELECT v FROM points WHERE k=?")]
+      (let [read-key (fn [k]
+                       (.setObject lookup 1 k Types/INTEGER)
+                       (with-open [rs (.executeQuery lookup)]
+                         (when (.next rs) [(.getObject rs 1)])))
+            reads (atom 0)
+            point-rows read-view/point-rows]
+        (is (= [10] (read-key 1)))
+        (.execute own "BEGIN")
+        (.execute own "UPDATE points SET v = 11 WHERE k = 1")
+        (.execute writer "UPDATE points SET v = 21 WHERE k = 2")
+        (with-redefs [read-view/point-rows (fn [view k]
+                                             (swap! reads inc)
+                                             (point-rows view k))]
+          (is (= [11] (read-key 1)))
+          (is (= [21] (read-key 2)))
+          (is (nil? (read-key nil)))
+          (is (= 3 @reads)))
+        (.execute own "SAVEPOINT before_key_change")
+        (.execute own "UPDATE points SET v = NULL WHERE k = 1")
+        (is (= [nil] (read-key 1)))
+        (.execute own "UPDATE points SET k = 3 WHERE k = 1")
+        (is (nil? (read-key 1)))
+        (is (= [nil] (read-key 3)))
+        (.execute own "DELETE FROM points WHERE k = 3")
+        (.execute own "INSERT INTO points VALUES (3, 30)")
+        (is (= [30] (read-key 3)))
+        (.execute own "ROLLBACK TO before_key_change")
+        (.execute writer "UPDATE points SET v = 22 WHERE k = 2")
+        (is (= [11] (read-key 1)))
+        (is (= [22] (read-key 2)))
+        (is (nil? (read-key 3)))
+        (.execute own "ROLLBACK")))))
+
 (deftest read-committed-composite-key-overlay
   (with-open [a (open {}) b (open {})
               reader (.createStatement a) writer (.createStatement b)]
