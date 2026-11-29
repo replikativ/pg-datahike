@@ -166,10 +166,10 @@
 
 (deftest copy-rejects-malformed-utf8-and-nul
   (with-open [c (DriverManager/getConnection (jdbc-url *port*))]
-    (doseq [invalid [(byte-array [(unchecked-byte 0xE2)
-                                  (unchecked-byte 0x28)
-                                  (unchecked-byte 0xA1)])
-                     (byte-array [0])]]
+    (doseq [^bytes invalid [(byte-array [(unchecked-byte 0xE2)
+                                         (unchecked-byte 0x28)
+                                         (unchecked-byte 0xA1)])
+                            (byte-array [0])]]
       (let [^CopyIn copy (open-copy c "COPY users(id,name) FROM STDIN")
             prefix (.getBytes "1\t" java.nio.charset.StandardCharsets/UTF_8)]
         (.writeToCopy copy prefix 0 (alength prefix))
@@ -233,19 +233,19 @@
     (is (= 1 (copy-in-text c "COPY copy_preflight(plain) FROM STDIN" "7\n")))
     (is (= [[1 7]] (query-rows c "SELECT generated,plain FROM copy_preflight")))
     (doseq [body ["\\D\n" "\\D\t2\textra\n"]]
-      (let [e (try
-                (copy-in-text c
-                              "COPY copy_preflight_plain FROM STDIN WITH (DEFAULT '\\D')"
-                              body)
-                nil
-                (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException e (try
+                                       (copy-in-text c
+                                                     "COPY copy_preflight_plain FROM STDIN WITH (DEFAULT '\\D')"
+                                                     body)
+                                       nil
+                                       (catch java.sql.SQLException e e))]
         (is (re-find #"unexpected default marker" (.getMessage e)))))
-    (let [e (try
-              (copy-in-text c
-                            "COPY copy_preflight_plain FROM STDIN WITH (DEFAULT '\\D')"
-                            "1\t2\t\\D\n")
-              nil
-              (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException e (try
+                                     (copy-in-text c
+                                                   "COPY copy_preflight_plain FROM STDIN WITH (DEFAULT '\\D')"
+                                                   "1\t2\t\\D\n")
+                                     nil
+                                     (catch java.sql.SQLException e e))]
       (is (re-find #"extra data" (.getMessage e))))))
 
 (deftest cancel-request-between-copy-frames-does-not-leak
@@ -380,7 +380,7 @@
       (.execute st "CREATE TABLE copy_cancelled (id int)"))
     (let [cm (CopyManager. (.unwrap c PGConnection))
           ^CopyIn copy (.copyIn cm "COPY copy_cancelled(id) FROM STDIN")
-          bytes (.getBytes (apply str (map #(str % "\n") (range 1 1201)))
+          bytes (.getBytes ^String (apply str (map #(str % "\n") (range 1 1201)))
                            java.nio.charset.StandardCharsets/UTF_8)]
       (.writeToCopy copy bytes 0 (alength bytes))
       (.cancelCopy copy))
@@ -676,10 +676,10 @@
 
 (deftest copy-unknown-column-fails-before-copy-mode
   (with-open [c (DriverManager/getConnection (jdbc-url *port*))]
-    (let [e (try
-              (copy-in-text c "COPY users (missing) FROM stdin" "value\n")
-              nil
-              (catch java.sql.SQLException e e))]
+    (let [^java.sql.SQLException e (try
+                                     (copy-in-text c "COPY users (missing) FROM stdin" "value\n")
+                                     nil
+                                     (catch java.sql.SQLException e e))]
       (is (instance? java.sql.SQLException e))
       (is (= "42703" (.getSQLState ^java.sql.SQLException e)))
       (is (re-find #"column.*missing.*does not exist" (.getMessage e))))))
@@ -706,7 +706,7 @@
     (.deleteOnExit)
     (->> (#(java.nio.file.Files/write (.toPath ^java.io.File %)
                                       (.getBytes body "UTF-8")
-                                      (into-array java.nio.file.OpenOption []))))))
+                                      ^"[Ljava.nio.file.OpenOption;" (into-array java.nio.file.OpenOption []))))))
 
 (defn- exec! [^Connection c ^String sql]
   (with-open [st (.createStatement c)]

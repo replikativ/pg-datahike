@@ -204,7 +204,7 @@
 (deftest buffered-write-to-committed-sequence-still-conflicts
   (let [a (pg/make-query-handler *conn*)
         b (pg/make-query-handler *conn*)
-        run (fn [handler sql] (.execute handler sql))]
+        run (fn [^PgWireServer$QueryHandler handler sql] (.execute handler sql))]
     (doseq [sql ["CREATE SEQUENCE shared_seq" "BEGIN"
                  "CREATE TABLE private_module (id serial PRIMARY KEY)"
                  "SELECT nextval('shared_seq')"

@@ -195,6 +195,9 @@ jobs:
           name: Compile Java sources
           command: bb prep
       - run:
+          name: Check compiler warnings
+          command: clojure -M:dev test/integration/compiler_warnings.clj
+      - run:
           name: Run unit tests
           command: bb test
           no_output_timeout: 10m

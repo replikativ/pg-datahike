@@ -49,10 +49,10 @@
               (recur (inc i) start out nil dollar))
 
             quote
-            (recur (inc i) start out (when-not (= c quote) quote) nil)
+            (recur (inc i) start out (when-not (= c (char quote)) quote) nil)
 
             (and (= c \-) (< (inc i) n) (= \- (.charAt sql (inc i))))
-            (let [eol (or (str/index-of sql "\n" i) n)] (recur eol start out nil nil))
+            (let [eol (or (str/index-of sql "\n" i) n)] (recur (long eol) start out nil nil))
 
             ;; A `/* … */` block comment, which may span lines and nest.
             ;; Skipping only `--` left the tail of one in the next
@@ -67,7 +67,7 @@
                             (and (= \* (.charAt sql j)) (= \/ (.charAt sql (inc j))))
                             (if (= 1 depth) (+ j 2) (recur (+ j 2) (dec depth)))
                             :else (recur (inc j) depth)))]
-              (recur close start out nil nil))
+              (recur (long close) start out nil nil))
 
             (= c \$)
             (if-let [m (re-find #"^\$[A-Za-z_0-9]*\$" (subs sql i (min n (+ i 32))))]

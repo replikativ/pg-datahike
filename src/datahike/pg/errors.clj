@@ -627,8 +627,7 @@
         ;; :transact/unique the offending fact is in :datom.
         value (or (:value data)
                   (when-let [d (:datom data)]
-                    (try (if (vector? d) (nth d 2 nil) (.v d))
-                         (catch Exception _ nil))))
+                    (if (vector? d) (nth d 2 nil) (:v d))))
         detail (:detail data)
         hint (:hint data)
         error (:error data)]

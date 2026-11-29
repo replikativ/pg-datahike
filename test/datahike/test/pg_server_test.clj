@@ -50,7 +50,7 @@
     :person/salary 90000.0 :person/department "dept-sales"}])
 
 (def ^:dynamic *conn* nil)
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 
 (defn pg-test-fixture [f]
   (let [cfg {:store {:backend :memory :id (java.util.UUID/randomUUID)} :max-string-length 0

@@ -16,7 +16,7 @@
             [datahike.api :as d]
             [datahike.pg.server :as pg]
             [datahike.pg.sql.fns :as fns])
-  (:import [java.sql Connection DriverManager]
+  (:import [java.sql Connection DriverManager PreparedStatement]
            [org.postgresql PGStatement]))
 
 (def ^:dynamic *port* nil)
@@ -29,7 +29,7 @@
              :schema-flexibility :write :keep-history? false}]
     (d/create-database cfg)
     (let [conn (d/connect cfg)
-          {:keys [server]} (pg/start-server {"cs" conn} {:port 0})]
+          {:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"cs" conn} {:port 0})]
       (try (binding [*port* (.getPort server) *conn* conn] (f))
            (finally (.stop server) (d/release conn) (d/delete-database cfg))))))
 
@@ -105,7 +105,7 @@
                  c "SELECT ARRAY(SELECT v FROM expression_snapshot ORDER BY v)")]
       (doseq [statement [exists-statement not-exists-statement array-statement]]
         (.setPrepareThreshold ^PGStatement statement 1))
-      (letfn [(answers [statement]
+      (letfn [(answers [^PreparedStatement statement]
                 (with-open [rs (.executeQuery statement)]
                   (loop [acc []]
                     (if (.next rs)
@@ -399,11 +399,11 @@
                      c (str "WITH current_values AS "
                             "(SELECT v FROM dynamic_inner WHERE owner = 2) "
                             "SELECT 2 IN (SELECT v FROM current_values)"))]
-      (letfn [(answer [statement]
+      (letfn [(answer [^PreparedStatement statement]
                 (with-open [rs (.executeQuery statement)]
                   (.next rs)
                   (.getString rs 1)))
-              (answers [statement]
+              (answers [^PreparedStatement statement]
                 (with-open [rs (.executeQuery statement)]
                   (loop [out []]
                     (if (.next rs)

@@ -28,7 +28,7 @@
              :max-string-length 0 :schema-flexibility :write :keep-history? false}]
     (d/create-database cfg)
     (let [conn (d/connect cfg)
-          {:keys [server]} (pg/start-server {"cat" conn} {:port 0})]
+          {:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"cat" conn} {:port 0})]
       (try (binding [*port* (.getPort server)] (f))
            (finally (.stop server) (d/release conn) (d/delete-database cfg))))))
 

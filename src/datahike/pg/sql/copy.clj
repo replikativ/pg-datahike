@@ -845,8 +845,8 @@
               ;; Inside a literal or quoted identifier: only its own
               ;; closing mark matters, and a doubled one is an escape.
               in-str
-              (if (= c in-str)
-                (if (and (< (inc i) n) (= in-str (.charAt sql (inc i))))
+              (if (= c (char in-str))
+                (if (and (< (inc i) n) (= (char in-str) (.charAt sql (inc i))))
                   (recur (+ i 2) depth in-str)
                   (recur (inc i) depth nil))
                 (recur (inc i) depth in-str))

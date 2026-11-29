@@ -20,7 +20,7 @@
            [org.postgresql PGStatement]))
 
 (def ^:dynamic *conn* nil)
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 (def ^:dynamic *port* nil)
 
 (defn- result [text] (.execute *handler* text))
@@ -36,7 +36,7 @@
     (d/create-database cfg)
     (let [conn (d/connect cfg)
           handler (pg/make-query-handler conn)
-          {:keys [server]} (pg/start-server {"pushdown" conn} {:port 0})]
+          {:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"pushdown" conn} {:port 0})]
       (try
         (binding [*conn* conn *handler* handler *port* (.getPort server)]
           (result "CREATE TABLE push_l(id int,payload int)")
@@ -55,7 +55,8 @@
 
 (use-fixtures :once fixture)
 
-(defn- ast [text] (.getPlainSelect ^Select (CCJSqlParserUtil/parse text)))
+(defn- ast ^PlainSelect [^String text]
+  (.getPlainSelect ^Select (CCJSqlParserUtil/parse text)))
 (defn- candidate [text]
   (let [outer (ast text) db (d/db *conn*)]
     (derived/additional-where outer (.getFromItem outer) (:schema db) db {})))
@@ -257,7 +258,7 @@
 (deftest owned-ast-decorations-must-not-be-erased-by-rewriting
   (let [db (d/db *conn*)
         text (str "SELECT x FROM (" product ") t WHERE x=2")
-        rewrite (fn [outer]
+        rewrite (fn [^PlainSelect outer]
                   (derived/additional-where outer (.getFromItem outer) (:schema db) db {}))]
     (let [outer (ast text)
           alias (.getAlias ^ParenthesedSelect (.getFromItem outer))]

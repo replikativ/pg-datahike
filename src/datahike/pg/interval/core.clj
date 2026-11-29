@@ -122,7 +122,7 @@
 
   Comparable
   (compareTo [_ other]
-    (.compareTo (cmp-span months days micros)
+    (.compareTo ^BigInteger (cmp-span months days micros)
                 (cmp-span (.-months ^PgInterval other)
                           (.-days ^PgInterval other)
                           (.-micros ^PgInterval other)))))
@@ -142,8 +142,8 @@
    intervals for SQL purposes."
   [a b]
   (and (instance? PgInterval a) (instance? PgInterval b)
-       (zero? (.compareTo (cmp-span (.-months ^PgInterval a) (.-days ^PgInterval a)
-                                    (.-micros ^PgInterval a))
+       (zero? (.compareTo ^BigInteger (cmp-span (.-months ^PgInterval a) (.-days ^PgInterval a)
+                                                (.-micros ^PgInterval a))
                           (cmp-span (.-months ^PgInterval b) (.-days ^PgInterval b)
                                     (.-micros ^PgInterval b))))))
 

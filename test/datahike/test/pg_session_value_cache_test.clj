@@ -40,7 +40,7 @@
   (Class/forName "org.postgresql.Driver")
   (let [[cfg-a conn-a] (make-conn!)
         [cfg-b conn-b] (make-conn!)
-        {:keys [server]} (pg/start-server {"alpha" conn-a "beta" conn-b} {:port 0})]
+        {:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"alpha" conn-a "beta" conn-b} {:port 0})]
     (try
       (binding [*port* (.getPort server)] (f))
       (finally

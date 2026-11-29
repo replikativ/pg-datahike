@@ -30,7 +30,7 @@
              :schema-flexibility :write :keep-history? false}]
     (d/create-database cfg)
     (let [conn (d/connect cfg)
-          {:keys [server]} (pg/start-server {"tr" conn} {:port 0})]
+          {:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"tr" conn} {:port 0})]
       (try
         (binding [*port* (.getPort server)] (f))
         (finally (.stop server) (d/release conn) (d/delete-database cfg))))))
@@ -177,8 +177,8 @@
   (with-open [c (jdbc)]
     (doseq [sql ["SELECT 'ignore'::typedoesnotexist"
                  "SELECT NULL::typedoesnotexist"]]
-      (let [e (try (col c 1 sql) nil
-                   (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException e (try (col c 1 sql) nil
+                                          (catch java.sql.SQLException e e))]
         (is (some? e) sql)
         (is (= "42704" (.getSQLState e)) sql)
         (is (re-find #"type .* does not exist" (.getMessage e)) sql)))))
@@ -263,11 +263,11 @@
                  "SELECT '42'::money * 'inf'::float8"
                  "SELECT '42'::money * '-inf'::float8"
                  "SELECT '42'::money * 'nan'::float4"]]
-      (let [e (try (col c 1 sql) nil (catch java.sql.SQLException e e))]
+      (let [^java.sql.SQLException e (try (col c 1 sql) nil (catch java.sql.SQLException e e))]
         (is (= "22003" (.getSQLState e)) sql)
         (is (= "ERROR: money out of range" (.getMessage e)) sql)))
     (let [sql "SELECT '1'::money / 0::int2"
-          e (try (col c 1 sql) nil (catch java.sql.SQLException e e))]
+          ^java.sql.SQLException e (try (col c 1 sql) nil (catch java.sql.SQLException e e))]
       (is (= "22012" (.getSQLState e)) sql))))
 
 (deftest operator-resolution

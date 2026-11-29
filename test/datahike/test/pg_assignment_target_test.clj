@@ -2,11 +2,14 @@
   (:require [clojure.test :refer [deftest is]]
             [datahike.pg.sql.assignment-target :as target])
   (:import [net.sf.jsqlparser.parser CCJSqlParserUtil]
-           [net.sf.jsqlparser.expression NullValue RangeExpression ArrayConstructor]
+           [net.sf.jsqlparser.expression NullValue RangeExpression ArrayConstructor JdbcParameter]
+           [net.sf.jsqlparser.statement.update Update UpdateSet]
            [net.sf.jsqlparser.schema Column]))
 
-(defn- update-target [sql]
-  (-> (CCJSqlParserUtil/parse sql) .getUpdateSets first .getColumns first))
+(defn- update-target [^String sql]
+  (let [^Update statement (CCJSqlParserUtil/parse sql)
+        ^UpdateSet update-set (first (.getUpdateSets statement))]
+    (first (.getColumns update-set))))
 
 (deftest targets-retain-structure-and-expression-identities
   (let [column (update-target "UPDATE t SET a[?]=?")
@@ -14,11 +17,11 @@
     (is (= "a" (:column descriptor)))
     (is (= :array-element (:target-kind descriptor)))
     (is (= 23 (target/value-oid descriptor 1007)))
-    (is (= 1 (-> descriptor :dimensions first :index .getIndex))))
+    (is (= 1 (.getIndex ^JdbcParameter (:index (first (:dimensions descriptor)))))))
   (let [descriptor (target/describe (update-target "UPDATE t SET a[?:?]=?"))]
     (is (= :array-slice (:target-kind descriptor)))
     (is (= 1007 (target/value-oid descriptor 1007)))
-    (is (= [2 1] (mapv #(-> % :expression .getIndex)
+    (is (= [2 1] (mapv #(.getIndex ^JdbcParameter (:expression %))
                        (target/bound-expressions descriptor))))))
 
 (deftest omitted-bounds-and-explicit-null-remain-distinct

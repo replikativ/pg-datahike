@@ -21,7 +21,8 @@
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [datahike.api :as d]
             [datahike.pg.server :as pg])
-  (:import [java.sql Connection DriverManager PreparedStatement SQLException]
+  (:import [datahike.pg PgWireServer$QueryResult]
+           [java.sql Connection DriverManager PreparedStatement SQLException]
            [org.postgresql PGStatement]))
 
 (def ^:dynamic *conn* nil)
@@ -49,7 +50,7 @@
           (let [r (.execute h sql)]
             (when (.-error r)
               (throw (ex-info "fixture seed failed" {:sql sql :err (.-error r)}))))))
-      (let [{:keys [server]} (pg/start-server {"cte" conn} {:port 0})]
+      (let [{:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"cte" conn} {:port 0})]
         (try
           (binding [*conn* conn *port* (.getPort server)]
             (f))
@@ -101,7 +102,7 @@
     (.setPrepareThreshold ^PGStatement statement 1)
     statement))
 
-(defn- result-rows [result]
+(defn- result-rows [^PgWireServer$QueryResult result]
   (mapv vec (seq (.rows result))))
 
 (deftest parse-and-describe-do-not-run-materialized-nextval

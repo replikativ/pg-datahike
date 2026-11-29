@@ -123,7 +123,7 @@
   (with-open [statement (.prepareStatement sink "UPDATE probe_parent SET label = ? WHERE tenant = 1 AND id = 1")]
     (.setString statement 1 "blocked")
     (expect-read-only! #(.executeUpdate statement)))
-  (expect-read-only! #(.copyIn (.getCopyAPI (.unwrap sink PGConnection)) "COPY probe_parent FROM STDIN"))
+  (expect-read-only! #(.copyIn (.getCopyAPI ^PGConnection (.unwrap sink PGConnection)) "COPY probe_parent FROM STDIN"))
   (check! (= [["on"]] (rows sink "SHOW transaction_read_only")) "Mirror should advertise read-only access" {}))
 
 (defn- child-crash! [config log]
@@ -2402,7 +2402,7 @@
 
 (defn- copy-text [^Connection conn command]
   (let [writer (java.io.StringWriter.)]
-    (.copyOut (.getCopyAPI (.unwrap conn PGConnection)) ^String command writer)
+    (.copyOut (.getCopyAPI ^PGConnection (.unwrap conn PGConnection)) ^String command writer)
     (str writer)))
 
 (defn run-generated-probe! [source-url reference-url source-conninfo]

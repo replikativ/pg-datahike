@@ -118,9 +118,9 @@
       (.execute st "CREATE TABLE big (id INT PRIMARY KEY, n BIGINT)")
       ;; 2^64 — outside Long range but a valid PG bigint literal that
       ;; overflows; previously stored as `Long/MIN_VALUE` silently.
-      (let [raised (try (.executeUpdate st "INSERT INTO big VALUES (1, 18446744073709551616)")
-                        nil
-                        (catch SQLException e e))]
+      (let [^SQLException raised (try (.executeUpdate st "INSERT INTO big VALUES (1, 18446744073709551616)")
+                                      nil
+                                      (catch SQLException e e))]
         (is (some? raised) "expected an exception for overflow")
         (when raised
           (is (= "22003" (.getSQLState raised))
@@ -133,9 +133,9 @@
   (with-open [c (open)]
     (with-open [st (.createStatement c)]
       (.execute st "CREATE TABLE n (id INT, v NUMERIC)")
-      (let [raised (try (.executeUpdate st "INSERT INTO n VALUES (1, 'not a number')")
-                        nil
-                        (catch SQLException e e))]
+      (let [^SQLException raised (try (.executeUpdate st "INSERT INTO n VALUES (1, 'not a number')")
+                                      nil
+                                      (catch SQLException e e))]
         (is (some? raised))
         (when raised
           (is (= "22P02" (.getSQLState raised))

@@ -25,7 +25,7 @@
 
 (def data [{:person/name "Alice" :person/age 30}])
 
-(def ^:dynamic *h* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *h* nil)
 (def ^:dynamic *conn* nil)
 
 (defn fx [f]

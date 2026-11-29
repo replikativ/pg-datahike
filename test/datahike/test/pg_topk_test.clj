@@ -118,7 +118,7 @@
             (pos? (mod i 3)) (assoc :t/val (mod (* 7 i) 17))))
         (range 200)))
 
-(def ^:dynamic *h* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *h* nil)
 
 (defn topk-fixture [f]
   (let [cfg {:store {:backend :memory :id (java.util.UUID/randomUUID)} :max-string-length 0

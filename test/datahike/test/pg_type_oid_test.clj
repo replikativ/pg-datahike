@@ -19,7 +19,7 @@
       (d/create-database cfg)
       (let [conn (d/connect cfg)
             srv (pg/start-server {"types" conn} {:port 0 :host "127.0.0.1"})]
-        (try (binding [*port* (.getPort (:server srv))] (f))
+        (try (binding [*port* (.getPort ^datahike.pg.PgWireServer (:server srv))] (f))
              (finally (pg/stop-server srv) (d/release conn) (d/delete-database cfg)))))))
 
 (defn- connect ^Connection [simple?]

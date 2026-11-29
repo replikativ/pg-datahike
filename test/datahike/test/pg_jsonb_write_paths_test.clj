@@ -36,7 +36,7 @@
             PgWireServer$QueryHandlerFactory]
            [java.sql DriverManager]))
 
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 
 (defn- fixture [f]
   (pg/reset-lock-registry!)

@@ -65,7 +65,7 @@
    {:employee/id 3 :employee/name "Charlie" :employee/salary 70000.0}])
 
 (def ^:dynamic *conn* nil)
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 (def ^:dynamic *port* nil)
 (def ^:dynamic *jdbc-url* nil)
 
@@ -80,7 +80,7 @@
           _ (d/transact conn test-schema)
           _ (d/transact conn test-data)
           handler (pg/make-query-handler conn)
-          {:keys [server]} (pg/start-server {"demo" conn} {:port 0})
+          {:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"demo" conn} {:port 0})
           port (.getPort server)]
       (try
         (binding [*conn* conn
@@ -626,8 +626,8 @@
       ;; has to be built by hand -- setString on only the first of two.
       (with-open [ps (.prepareStatement conn "SELECT ?, ?")]
         (.setString ps 1 "foo")
-        (let [e (try (.executeQuery ps) nil
-                     (catch java.sql.SQLException ex ex))]
+        (let [^java.sql.SQLException e (try (.executeQuery ps) nil
+                                            (catch java.sql.SQLException ex ex))]
           (is (some? e) "a short bind must be refused")
           (is (not (re-find #"IndexOutOfBounds" (str (.getMessage e))))
               (str "a JVM class name reached the client: " (.getMessage e)))))

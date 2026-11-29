@@ -999,7 +999,7 @@
       (with-open [st (.createStatement c)]
         ;; Seed a row (id is :db.unique/identity).
         (.executeUpdate st "INSERT INTO t (id, name, age) VALUES (600, 'A', 1)")
-        (let [raised
+        (let [^PSQLException raised
               (try
                 (.executeUpdate st "INSERT INTO t (id, name, age) VALUES (600, 'B', 2)")
                 nil
@@ -1063,11 +1063,11 @@
     (with-conn [c {:preferQueryMode "simple"}]
       (doseq [sql ["" ";" "  ;  ;  " "-- just a comment" "/* block */"]]
         (with-open [st (.createStatement c)]
-          (let [raised (try
-                         (is (false? (.execute st sql))
-                             (str "no result set expected for " (pr-str sql)))
-                         nil
-                         (catch SQLException e e))]
+          (let [^SQLException raised (try
+                                       (is (false? (.execute st sql))
+                                           (str "no result set expected for " (pr-str sql)))
+                                       nil
+                                       (catch SQLException e e))]
             (is (nil? raised)
                 (str "empty query " (pr-str sql) " must not raise, got "
                      (some-> raised .getSQLState) ": "
@@ -1077,12 +1077,12 @@
   (testing "Parse/Bind/Execute of a statement-less string → EmptyQueryResponse"
     (with-conn [c {:preferQueryMode "extended"}]
       (doseq [sql ["" ";" "-- just a comment"]]
-        (let [raised (try
-                       (with-open [ps (.prepareStatement c sql)]
-                         (is (false? (.execute ps))
-                             (str "no result set expected for " (pr-str sql))))
-                       nil
-                       (catch SQLException e e))]
+        (let [^SQLException raised (try
+                                     (with-open [ps (.prepareStatement c sql)]
+                                       (is (false? (.execute ps))
+                                           (str "no result set expected for " (pr-str sql))))
+                                     nil
+                                     (catch SQLException e e))]
           (is (nil? raised)
               (str "empty query " (pr-str sql) " must not raise at Parse, got "
                    (some-> raised .getSQLState) ": "

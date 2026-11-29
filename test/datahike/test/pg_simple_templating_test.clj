@@ -17,7 +17,7 @@
             [datahike.db.interface :as dbi]
             [datahike.pg.server :as pg]
             [datahike.pg.sql.template :as template])
-  (:import [datahike.pg PgWireServer$QueryHandler]))
+  (:import [datahike.pg PgWireServer$QueryHandler PgWireServer$QueryResult]))
 
 (defn- fresh-handler []
   (let [cfg {:store {:backend :memory :id (java.util.UUID/randomUUID)} :max-string-length 0
@@ -27,12 +27,12 @@
         conn (d/connect cfg)]
     {:conn conn :cfg cfg :handler (pg/make-query-handler conn {})}))
 
-(defn- exec [{:keys [^PgWireServer$QueryHandler handler]} sql]
+(defn- exec ^PgWireServer$QueryResult [{:keys [^PgWireServer$QueryHandler handler]} sql]
   (.execute handler sql))
 
-(defn- rows [r] (when-not (.error r) (mapv vec (.rows r))))
+(defn- rows [^PgWireServer$QueryResult r] (when-not (.error r) (mapv vec (.rows r))))
 
-(defn- tag [r] (.commandTag r))
+(defn- tag [^PgWireServer$QueryResult r] (.commandTag r))
 
 (defn- release! [{:keys [conn cfg]}]
   (d/release conn)

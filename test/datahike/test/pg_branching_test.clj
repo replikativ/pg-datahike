@@ -44,7 +44,7 @@
         ;; Create a branch that keeps the same initial dataset. URL-pinned
         ;; connections below can subsequently diverge it through pgwire.
         (v/branch! conn :db :feature)
-        (let [{:keys [server]} (pg/start-server {"demo" conn} {:port 0})]
+        (let [{:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"demo" conn} {:port 0})]
           (try
             (binding [*conn* conn
                       *port* (.getPort server)
@@ -77,7 +77,7 @@
           n  (.getColumnCount md)]
       (loop [acc []]
         (if (.next rs)
-          (recur (conj acc (mapv #(.getString rs (inc %)) (range n))))
+          (recur (conj acc (mapv #(.getString rs (int (inc %))) (range n))))
           acc)))))
 
 (defn- exec [^Connection c sql]

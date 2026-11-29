@@ -32,7 +32,7 @@
            [net.sf.jsqlparser.schema Column Table]
            [net.sf.jsqlparser.statement.delete Delete]
            [net.sf.jsqlparser.statement.insert Insert]
-           [net.sf.jsqlparser.statement.select PlainSelect Select Values]
+           [net.sf.jsqlparser.statement.select Join PlainSelect Select Values WithItem]
            [net.sf.jsqlparser.statement.update Update UpdateSet]))
 
 (def ^:private max-source-chars 65536)
@@ -335,7 +335,7 @@
     (swap! state update :types conj oid)
     oid))
 
-(defn- capture-source [source db parsed]
+(defn- capture-source [^String source db parsed]
   (let [tokens (vec (classify/tokenize-all source))
         ast (CCJSqlParserUtil/parse source)
         state (atom {:sites (sorted-map) :relation-oids #{} :relation-names #{}
@@ -380,12 +380,12 @@
                   (.put seen node true)
                   (when (> (:nodes (swap! state update :nodes inc)) max-nodes) (unsupported!))
                   (let [ctes (if (instance? Select node)
-                               (into ctes (keep #(some-> % .getAlias .getName ident))
+                               (into ctes (keep #(some-> ^WithItem % .getAlias .getName ident))
                                      (or (.getWithItemsList ^Select node) [])) ctes)
                         env (if (instance? PlainSelect node)
                               (let [from (.getFromItem ^PlainSelect node)
                                     tables (filter #(instance? Table %)
-                                                   (cons from (map #(.getRightItem %)
+                                                   (cons from (map #(.getRightItem ^Join %)
                                                                    (.getJoins ^PlainSelect node))))
                                     aliases (into {} (map (fn [^Table t]
                                                             [(or (some-> t .getAlias .getName ident)
@@ -450,7 +450,7 @@
                               (when-not (and (string? body)
                                              (or (nil? language) (= "sql" language)))
                                 (unsupported!))
-                              (let [body-ast (CCJSqlParserUtil/parse body)]
+                              (let [body-ast (CCJSqlParserUtil/parse ^String body)]
                                 (when-not (instance? Select body-ast) (unsupported!))
                                 (binding [*capture-literals?* false]
                                   (walk body-ast initial-env #{} nil nil (inc depth))))))
@@ -528,7 +528,7 @@
                         (require-explicit-write-dependencies! db table)
                         (when values
                           (let [columns (or (seq (.getColumns insert))
-                                            (map #(Column. (:name %))
+                                            (map #(Column. ^String (:name %))
                                                  (remove #(= "db_id" (:name %))
                                                          (schema/column-info (dbi/-schema db)
                                                                              (ident (.getName table)) db))))

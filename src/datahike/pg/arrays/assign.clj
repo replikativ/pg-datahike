@@ -64,7 +64,7 @@
             next-slots (+' slots (*' 8 prefix) next-prefix)]
         (when (> next-slots max-structure-slots)
           (fail! "54000" "array assignment exceeds the internal allocation limit"))
-        (recur (rest sizes) next-prefix next-slots))
+        (recur (rest sizes) (long next-prefix) (long next-slots)))
       prefix)))
 
 (defn- empty-array [elem-type]

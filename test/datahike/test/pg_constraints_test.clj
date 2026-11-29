@@ -614,8 +614,8 @@
 
 (deftest advisory-lock-basic
   (pg/reset-advisory-locks!)
-  (let [[a _ca-cfg :as ab] (fresh-handler nil)
-        [b _cb-cfg :as bb] (fresh-handler nil)]
+  (let [[^PgWireServer$QueryHandler a _ca-cfg :as ab] (fresh-handler nil)
+        [^PgWireServer$QueryHandler b _cb-cfg :as bb] (fresh-handler nil)]
     (try
       (is (= "t" (try-lock-result (.execute a "SELECT pg_try_advisory_lock(7)"))))
       (is (= "f" (try-lock-result (.execute b "SELECT pg_try_advisory_lock(7)"))))
@@ -631,8 +631,8 @@
 
 (deftest advisory-xact-lock-auto-releases-on-commit
   (pg/reset-advisory-locks!)
-  (let [[a _ :as ab] (fresh-handler nil)
-        [b _ :as bb] (fresh-handler nil)]
+  (let [[^PgWireServer$QueryHandler a _ :as ab] (fresh-handler nil)
+        [^PgWireServer$QueryHandler b _ :as bb] (fresh-handler nil)]
     (try
       (.execute a "BEGIN")
       (.execute a "SELECT pg_advisory_xact_lock(99)")
@@ -649,8 +649,8 @@
 
 (deftest advisory-locks-release-on-close
   (pg/reset-advisory-locks!)
-  (let [[a] (fresh-handler nil)
-        [b _ :as bb] (fresh-handler nil)]
+  (let [[^PgWireServer$QueryHandler a] (fresh-handler nil)
+        [^PgWireServer$QueryHandler b _ :as bb] (fresh-handler nil)]
     (try
       (is (= "t" (try-lock-result (.execute a "SELECT pg_try_advisory_lock(123)"))))
       (is (= "f" (try-lock-result (.execute b "SELECT pg_try_advisory_lock(123)"))))

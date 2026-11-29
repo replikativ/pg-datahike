@@ -118,6 +118,17 @@
   (let [n (.length s)]
     (loop [i i] (if (and (< i n) (pred (ch s i))) (recur (inc i)) i))))
 
+;; `APPEND_CHAR` fails on the character that would land at
+;; offset `buflen - 1`, and each COMPLETED field spends one
+;; further byte on its NUL terminator (`*bufp++ = 0`, which is
+;; not itself checked). Skipped whitespace and discarded
+;; punctuation cost nothing. So a field of length L starting at
+;; `base` fits exactly when `base + L <= buflen - 1`, and the
+;; next field starts at `base + L + 1`.
+(defn- next-field-offset ^long [^long buflen ^long base ^long len]
+  (when (> (+ base len) (dec buflen)) (throw (bad-format)))
+  (+ base len 1))
+
 (defn tokenize
   "`ParseDateTime`. The literal as `[{:text :type} …]`.
 
@@ -129,17 +140,7 @@
   ([^String input ^long buflen]
    (let [s input
          n (.length s)
-         lower (fn [^String t] (tokens/ascii-lower t))
-         ;; `APPEND_CHAR` fails on the character that would land at
-         ;; offset `buflen - 1`, and each COMPLETED field spends one
-         ;; further byte on its NUL terminator (`*bufp++ = 0`, which is
-         ;; not itself checked). Skipped whitespace and discarded
-         ;; punctuation cost nothing. So a field of length L starting at
-         ;; `base` fits exactly when `base + L <= buflen - 1`, and the
-         ;; next field starts at `base + L + 1`.
-         fits (fn [^long base ^long len]
-                (when (> (+ base len) (dec buflen)) (throw (bad-format)))
-                (+ base len 1))]
+         lower (fn [^String t] (tokens/ascii-lower t))]
      (loop [i 0, out [], base 0]
        (cond
          (>= i n) out
@@ -158,7 +159,7 @@
              (let [k (take-while-from s (inc j)
                                       #(or (digit? %) (= \: %) (= \. %)))]
                (recur k (conj out {:text (subs s i k) :type :time})
-                      (fits base (- k i))))
+                      (next-field-offset buflen base (- k i))))
 
             ;; A delimiter. What follows it decides everything.
              (or (= c (int \-)) (= c (int \/)) (= c (int \.)))
@@ -175,22 +176,22 @@
                      (let [e (take-while-from s (inc m)
                                               #(or (digit? %) (= delim %)))]
                        (recur e (conj out {:text (subs s i e) :type :date})
-                              (fits base (- e i))))
+                              (next-field-offset buflen base (- e i))))
                      (recur m (conj out {:text (subs s i m)
                                          :type (if (= delim \.) :number :date)})
-                            (fits base (- m i)))))
+                            (next-field-offset buflen base (- m i)))))
                 ;; digits-delim-TEXT: a zone name like `gmt-8`, lowercased.
                  (let [e (take-while-from s k #(or (alnum? %) (= delim %)))]
                    (recur e (conj out {:text (lower (subs s i e)) :type :date})
-                          (fits base (- e i))))))
+                          (next-field-offset buflen base (- e i))))))
 
              :else (recur j (conj out {:text (subs s i j) :type :number})
-                          (fits base (- j i)))))
+                          (next-field-offset buflen base (- j i)))))
 
          (= (ch s i) \.)
          (let [j (take-while-from s (inc i) digit?)]
            (recur j (conj out {:text (subs s i j) :type :number})
-                  (fits base (- j i))))
+                  (next-field-offset buflen base (- j i))))
 
          (alpha? (ch s i))
          (let [j (take-while-from s i alpha?)
@@ -215,9 +216,9 @@
                                            (= \_ %) (= \. %) (= \: %)
                                            (alnum? %)))]
                (recur e (conj out {:text (lower (subs s i e)) :type :date})
-                      (fits base (- e i))))
+                      (next-field-offset buflen base (- e i))))
              (recur j (conj out {:text word :type :string})
-                    (fits base (- j i)))))
+                    (next-field-offset buflen base (- j i)))))
 
          (or (= (ch s i) \+) (= (ch s i) \-))
          (let [sign (ch s i)
@@ -234,13 +235,13 @@
                                       #(or (digit? %) (= \: %) (= \. %) (= \- %)))]
                (recur e (conj out {:text (str sign (subs s j e)) :type :tz})
                      ;; the sign is stored, the skipped spaces are not
-                      (fits base (inc (- e j)))))
+                      (next-field-offset buflen base (inc (- e j)))))
 
              (and (< j n) (alpha? (ch s j)))
              (let [e (take-while-from s j alpha?)]
                (recur e (conj out {:text (str sign (lower (subs s j e)))
                                    :type :special})
-                      (fits base (inc (- e j)))))
+                      (next-field-offset buflen base (inc (- e j)))))
 
              :else (throw (bad-format))))
 

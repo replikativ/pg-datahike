@@ -5,7 +5,7 @@
   (:import [datahike.pg PgWireServer$QueryResult]
            [java.util UUID]))
 
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 
 (defn- with-handler [f]
   (pg/reset-lock-registry!)

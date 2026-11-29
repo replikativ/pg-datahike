@@ -4,7 +4,8 @@
             [datahike.pg.catalog.objects :as objects]
             [datahike.pg.constraints.unique :as unique]
             [datahike.pg.server :as pg]
-            [datahike.pg.types :as types]))
+            [datahike.pg.types :as types])
+  (:import [datahike.pg PgWireServer$QueryHandler]))
 
 (deftest resolved-attribute-references-trigger-unique-validation
   (doseq [refs? [false true]]
@@ -84,7 +85,7 @@
 
 (deftest native-ref-unique-index-uses-entity-ids
   (with-ref-column
-    (fn [conn handler]
+    (fn [conn ^PgWireServer$QueryHandler handler]
       (is (nil? (.-error (.execute handler "CREATE UNIQUE INDEX ref_key_idx ON ref_keys(ref)"))))
       (let [first-tx (d/transact conn [(assoc (ref-row 1 :ref-target/first) :db/id "row")])
             row-id (get (:tempids first-tx) "row")
@@ -105,7 +106,7 @@
 
 (deftest native-ref-can-be-a-later-indexed-component
   (with-ref-column
-    (fn [conn handler]
+    (fn [conn ^PgWireServer$QueryHandler handler]
       (is (nil? (.-error (.execute handler "CREATE UNIQUE INDEX ref_pair_idx ON ref_keys(bucket,ref)"))))
       (is (some? (:db-after (d/transact conn [(ref-row 1 :ref-target/first)
                                               (ref-row 1 :ref-target/second)]))))

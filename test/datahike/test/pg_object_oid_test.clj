@@ -4,7 +4,8 @@
             [datahike.api :as d]
             [datahike.pg.catalog.objects :as objects]
             [datahike.pg.server :as pg])
-  (:import [java.io StringReader]
+  (:import [datahike.pg PgWireServer]
+           [java.io StringReader]
            [java.sql Connection DriverManager SQLException]
            [org.postgresql.core BaseConnection]
            [org.postgresql.copy CopyManager]))
@@ -18,9 +19,14 @@
                :schema-flexibility :write :keep-history? false :max-string-length 0}]
       (d/create-database cfg)
       (let [conn (d/connect cfg)
-            srv (pg/start-server {"objects" conn} {:port 0 :host "127.0.0.1"})]
-        (try (binding [*port* (.getPort (:server srv)) *conn* conn] (f))
-             (finally (pg/stop-server srv) (d/release conn) (d/delete-database cfg)))))))
+            {:keys [^PgWireServer server]} (pg/start-server {"objects" conn} {:port 0 :host "127.0.0.1"})]
+        (try
+          (binding [*port* (.getPort server) *conn* conn]
+            (f))
+          (finally
+            (.stopAndDrain server)
+            (d/release conn)
+            (d/delete-database cfg)))))))
 
 (defn- connect ^Connection [simple?]
   (DriverManager/getConnection

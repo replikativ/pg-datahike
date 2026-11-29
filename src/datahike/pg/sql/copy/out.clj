@@ -61,7 +61,7 @@
     (or (= s null-marker)
         (and single-attr? (= s "\\."))
         (boolean (some (fn [c]
-                         (or (= c delim-c) (= c quote-c)
+                         (or (= (char c) delim-c) (= (char c) quote-c)
                              (= c \newline) (= c \return)))
                        s)))))
 

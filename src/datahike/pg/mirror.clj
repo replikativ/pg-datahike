@@ -28,7 +28,7 @@
            [java.util Properties UUID]
            [java.util.concurrent Executor TimeUnit]
            [org.postgresql PGConnection]
-           [org.postgresql.copy CopyDual]
+           [org.postgresql.copy CopyDual CopyOut]
            [org.postgresql.core BaseConnection]
            [org.postgresql.replication LogSequenceNumber]
            [org.postgresql.util PSQLException]))
@@ -62,7 +62,7 @@
   (with-open [stmt (.createStatement conn)]
     (.execute stmt sql)))
 
-(defn- bind! [^PreparedStatement stmt args]
+(defn- bind! ^PreparedStatement [^PreparedStatement stmt args]
   (doseq [[index value] (map-indexed vector args)]
     (if (nil? value)
       (.setNull stmt (inc index) Types/VARCHAR)
@@ -115,7 +115,7 @@
   (when transport (swap! transport update :connections disj connection))
   (close-publisher! connection))
 
-(defn- connect [url replication? primary? transport]
+(defn- connect ^Connection [url replication? primary? transport]
   (let [properties (doto (Properties.)
                      (.setProperty "connectTimeout" "10")
                      (.setProperty "loginTimeout" "10")
@@ -701,7 +701,7 @@
   "Copy `table` in local transactions of about `snapshot-batch-bytes` each, so
    the copy never has to fit in memory. PostgreSQL sends one row per COPY
    message, so a batch ends on a row."
-  [^org.postgresql.copy.CopyOut out destination table on-bytes instant]
+  [^CopyOut out destination table on-bytes instant]
   (let [limit (long snapshot-batch-bytes)]
     (loop [total 0
            pending (.readFromCopy out)]
@@ -725,7 +725,8 @@
         total))))
 
 (defn- copy-table! [^Connection source destination table on-bytes]
-  (let [source-api (.getCopyAPI (.unwrap source PGConnection))
+  (let [^PGConnection publisher (.unwrap source PGConnection)
+        source-api (.getCopyAPI publisher)
         out (.copyOut source-api (copy-out-sql table))]
     (try
       (let [written (if-let [{:keys [instant]} *snapshot-batches*]
@@ -1223,7 +1224,7 @@
           (drop-slot-quietly! source slot))
         (throw error)))))
 
-(defn- lsn [value] (LogSequenceNumber/valueOf (str value)))
+(defn- lsn ^LogSequenceNumber [value] (LogSequenceNumber/valueOf (str value)))
 
 (defn- compare-lsn [a b]
   (Long/compareUnsigned (.asLong (lsn a)) (.asLong (lsn b))))
@@ -1327,7 +1328,7 @@
                                  (.get buffer bytes)
                                  (String. bytes StandardCharsets/US_ASCII)))]
                  (.position buffer (.limit buffer))
-                 {:op :message :transactional? (= (char 1) flags) :lsn position :payload payload}))
+                 {:op :message :transactional? (= 1 (int flags)) :lsn position :payload payload}))
           \O (do (read-lsn buffer) (read-cstr buffer) {:op :origin})
           ;; pgoutput supplies a base type name for domains. The manifest
           ;; uses the source relation OID and the full catalog definition.
@@ -2378,7 +2379,8 @@
    and the next connection emits a fresh barrier."
   [last-progress-nanos message]
   (when (>= (- (System/nanoTime) (long last-progress-nanos)) (long stall-timeout-nanos))
-    (throw (SQLException. ^String message "08006" (ex-info message {:reason :replication-stalled})))))
+    (throw (SQLException. ^String message "08006"
+                          ^Throwable (ex-info message {:reason :replication-stalled})))))
 
 (defn- refresh-result! [stage check-running!]
   (loop []
@@ -2929,7 +2931,7 @@
                         (if (and schema-refresh? (= "23502" (:sqlstate (ex-data error))))
                           (do (reset! pipeline-suppressed? true)
                               (swap! state assoc :queued-replay :suppressed)
-                              (SQLException. "Retrying queued replay after a publisher constraint change" "08006" error))
+                              (SQLException. "Retrying queued replay after a publisher constraint change" "08006" ^Throwable error))
                           error))
         :commit! (fn [relations previous {:keys [end-lsn barriers relation-ids] :as transaction}]
                    ;; A reconnect can decode old relation layouts below the

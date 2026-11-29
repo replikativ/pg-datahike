@@ -29,7 +29,7 @@
              :schema-flexibility :write :keep-history? false}]
     (d/create-database cfg)
     (let [conn (d/connect cfg)
-          {:keys [server]} (pg/start-server {"b" conn} {:port 0})]
+          {:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"b" conn} {:port 0})]
       (try
         (binding [*port* (.getPort server)]
           (f))

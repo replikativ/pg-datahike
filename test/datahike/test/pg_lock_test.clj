@@ -7,7 +7,7 @@
   (:require [clojure.test :refer [deftest testing is use-fixtures]]
             [datahike.api :as d]
             [datahike.pg.server :as pg])
-  (:import [datahike.pg PgWireServer$QueryResult]))
+  (:import [datahike.pg PgWireServer$QueryHandler PgWireServer$QueryResult]))
 
 (def lock-test-schema
   [{:db/ident       :t/id
@@ -43,10 +43,10 @@
 
 (use-fixtures :each lock-test-fixture)
 
-(defn- mk-session []
+(defn- mk-session ^PgWireServer$QueryHandler []
   (pg/make-query-handler *conn*))
 
-(defn- ex [handler sql]
+(defn- ex [^PgWireServer$QueryHandler handler sql]
   (let [^PgWireServer$QueryResult r (.execute handler sql)]
     {:err (.error r)
      :sqlstate (.sqlstate r)

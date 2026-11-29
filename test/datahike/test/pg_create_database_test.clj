@@ -62,7 +62,7 @@
                {:store {:backend :memory}
                 :schema-flexibility :write
                 :keep-history? false}})
-        port (.getPort (:server srv))]
+        port (.getPort ^datahike.pg.PgWireServer (:server srv))]
     (try
       ;; Connect to the bootstrap DB and issue CREATE DATABASE myapp
       (with-open [c (DriverManager/getConnection (jdbc-url port "datahike"))]
@@ -83,7 +83,7 @@
         (let [ex (try (exec! c "CREATE DATABASE myapp")
                       (catch SQLException e e))]
           (is (instance? SQLException ex))
-          (is (= "42P04" (.getSQLState ex)))))
+          (is (= "42P04" (.getSQLState ^SQLException ex)))))
 
       ;; CREATE DATABASE IF NOT EXISTS is a no-op when present.
       (with-open [c (DriverManager/getConnection (jdbc-url port "datahike"))]
@@ -110,7 +110,7 @@
         (let [ex (try (exec! c "DROP DATABASE no_such_db")
                       (catch SQLException e e))]
           (is (instance? SQLException ex))
-          (is (= "3D000" (.getSQLState ex)))))
+          (is (= "3D000" (.getSQLState ^SQLException ex)))))
 
       (finally
         (.stop ^datahike.pg.PgWireServer (:server srv))
@@ -123,7 +123,7 @@
               {:port 0
                :database-template {:store {:backend :memory}
                                    :schema-flexibility :write}})
-        port (.getPort (:server srv))]
+        port (.getPort ^datahike.pg.PgWireServer (:server srv))]
     (try
       ;; KEEP_HISTORY override
       (with-open [c (DriverManager/getConnection (jdbc-url port "datahike"))]
@@ -156,7 +156,7 @@
         (let [ex (try (exec! c "CREATE DATABASE bad WITH NONSENSE = 'x'")
                       (catch SQLException e e))]
           (is (instance? SQLException ex))
-          (is (= "42601" (.getSQLState ex)))))
+          (is (= "42601" (.getSQLState ^SQLException ex)))))
 
       (finally
         (.stop ^datahike.pg.PgWireServer (:server srv))
@@ -165,13 +165,13 @@
 (deftest test-create-database-without-hook
   (let [boot (bootstrap-conn)
         srv  (pg/start-server {"datahike" boot} {:port 0})  ;; no template
-        port (.getPort (:server srv))]
+        port (.getPort ^datahike.pg.PgWireServer (:server srv))]
     (try
       (with-open [c (DriverManager/getConnection (jdbc-url port "datahike"))]
         (let [ex (try (exec! c "CREATE DATABASE foo")
                       (catch SQLException e e))]
           (is (instance? SQLException ex))
-          (is (= "0A000" (.getSQLState ex))
+          (is (= "0A000" (.getSQLState ^SQLException ex))
               "Without :on-create-database / :database-template, CREATE DATABASE returns 0A000")))
       (finally
         (.stop ^datahike.pg.PgWireServer (:server srv))
@@ -180,7 +180,7 @@
 (deftest test-clojure-side-mutation
   (let [boot (bootstrap-conn)
         srv  (pg/start-server {"datahike" boot} {:port 0})
-        port (.getPort (:server srv))
+        port (.getPort ^datahike.pg.PgWireServer (:server srv))
         cfg  {:store {:backend :memory :id (java.util.UUID/randomUUID)} :max-string-length 0
               :schema-flexibility :write
               :keep-history? false}]

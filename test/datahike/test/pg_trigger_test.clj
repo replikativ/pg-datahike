@@ -50,7 +50,7 @@
 
 (defn- err [^PgWireServer$QueryResult r] (some-> (.error r) str))
 
-(defn- ok! [h sql]
+(defn- ok! ^PgWireServer$QueryResult [h sql]
   (let [r (exec h sql)]
     (is (nil? (.error r)) (str sql " => " (err r)))
     r))

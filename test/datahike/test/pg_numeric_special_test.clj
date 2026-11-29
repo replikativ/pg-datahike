@@ -28,7 +28,7 @@
              :schema-flexibility :write :keep-history? false}]
     (d/create-database cfg)
     (let [conn (d/connect cfg)
-          {:keys [server]} (pg/start-server {"n" conn} {:port 0})]
+          {:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"n" conn} {:port 0})]
       (try (binding [*port* (.getPort server)] (f))
            (finally (.stop server) (d/release conn) (d/delete-database cfg))))))
 
@@ -50,7 +50,7 @@
   (with-open [st (.createStatement c) rs (.executeQuery st sql)]
     (when (.next rs)
       (let [n (.getColumnCount (.getMetaData rs))]
-        (mapv #(.getString rs %) (range 1 (inc n)))))))
+        (mapv #(.getString rs (int %)) (range 1 (inc n)))))))
 
 (defn- rows [^Connection c sql]
   (with-open [st (.createStatement c) rs (.executeQuery st sql)]

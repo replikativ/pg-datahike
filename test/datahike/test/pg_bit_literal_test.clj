@@ -27,7 +27,7 @@
 (def oid-bit 1560)
 (def oid-varbit 1562)
 
-(def ^:dynamic *handler* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *handler* nil)
 
 (defn- fixture [f]
   (pg/reset-lock-registry!)

@@ -4,7 +4,8 @@
             [datahike.pg.sql :as sql]
             [datahike.pg.sql.params :as params]
             [datahike.pg.sql.stmt :as stmt])
-  (:import [net.sf.jsqlparser.parser CCJSqlParserUtil]))
+  (:import [net.sf.jsqlparser.parser CCJSqlParserUtil]
+           [net.sf.jsqlparser.statement.select PlainSelect]))
 
 (def ^:dynamic *db* nil)
 
@@ -22,11 +23,12 @@
 
 (use-fixtures :each fixture)
 
-(defn- values-columns [source]
+(defn- values-columns [^String source]
   (stmt/analyze-values-output (CCJSqlParserUtil/parse source) (:schema *db*) *db*))
 
 (defn- shape [source]
-  (let [tf (.getFromItem (CCJSqlParserUtil/parse (str "SELECT * FROM " source)))]
+  (let [^PlainSelect select (CCJSqlParserUtil/parse (str "SELECT * FROM " source))
+        tf (.getFromItem select)]
     (stmt/materialize-table-function
      tf (fn [_] (throw (AssertionError. "EXPLAIN invoked an SRF argument evaluator")))
      nil {:schema (:schema *db*) :db *db*})))

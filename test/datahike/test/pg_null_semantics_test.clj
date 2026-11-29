@@ -37,7 +37,7 @@
    {:t/id 2}
    {:t/id 3 :t/val 50  :t/tag "aa"     :t/flag false}])
 
-(def ^:dynamic *h* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *h* nil)
 
 (defn nsem-fixture [f]
   (let [cfg {:store {:backend :memory :id (java.util.UUID/randomUUID)} :max-string-length 0

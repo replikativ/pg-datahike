@@ -647,8 +647,9 @@
    consumed for the current slot, and `false` at the very start of a
    slot (right after `{` or the delimiter) and after a nested `{…}` is
    absorbed."
-  [^String s start delim]
-  (let [n (.length s)]
+  [^String s start delimiter]
+  (let [n (.length s)
+        delim (char delimiter)]
     (when-not (and (< start n) (= \{ (.charAt s start)))
       (throw (ex-info "Expected `{`"
                       {:error :invalid-text-representation :type "array"

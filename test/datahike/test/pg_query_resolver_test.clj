@@ -137,8 +137,8 @@
               (.addBatch ps))
             (.executeBatch ps)))
         (testing "COPY FROM STDIN"
-          (let [cm (.getCopyAPI (.unwrap c PGConnection))]
-            (.copyIn cm "COPY r FROM STDIN" (io/input-stream (.getBytes "20\t5\tc\t2.0\n")))))
+          (let [cm (.getCopyAPI ^PGConnection (.unwrap c PGConnection))]
+            (.copyIn cm "COPY r FROM STDIN" ^java.io.InputStream (io/input-stream (.getBytes "20\t5\tc\t2.0\n")))))
         (testing "a cursor fetched across calls inside a transaction"
           (.setAutoCommit c false)
           (with-open [st (.createStatement c)]

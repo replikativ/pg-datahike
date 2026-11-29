@@ -60,14 +60,14 @@
   (with-open [^Connection c (DriverManager/getConnection *conn-url*)]
     (f c)))
 
-(defn- exec! [conn sql]
+(defn- exec! [^Connection conn sql]
   (with-open [^Statement s (.createStatement conn)]
     (.executeUpdate s sql)))
 
 (defn- query-rows
   "Run a SELECT and return rows as vectors of strings (text-format
    wire output)."
-  [conn sql]
+  [^Connection conn sql]
   (with-open [^Statement s (.createStatement conn)
               ^ResultSet rs (.executeQuery s sql)]
     (let [n (.getColumnCount (.getMetaData rs))]
@@ -79,7 +79,7 @@
 (defn- describe-column-types
   "Return `[<col-name> <oid>]` for each projection — verifies array OID
    inference."
-  [conn sql]
+  [^Connection conn sql]
   (with-open [^Statement s (.createStatement conn)
               ^ResultSet rs (.executeQuery s sql)]
     (let [md (.getMetaData rs)

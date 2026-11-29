@@ -38,7 +38,7 @@
              :schema-flexibility :write :keep-history? false}]
     (d/create-database cfg)
     (let [conn (d/connect cfg)
-          {:keys [server]} (pg/start-server {"ae" conn} {:port 0})]
+          {:keys [^datahike.pg.PgWireServer server]} (pg/start-server {"ae" conn} {:port 0})]
       (try
         (binding [*port* (.getPort server)] (f))
         (finally (.stop server) (d/release conn) (d/delete-database cfg))))))
@@ -226,7 +226,7 @@
       (is (= [["31" "a" "19"] ["31" "b" "29"]]
              (loop [acc []]
                (if (.next rs)
-                 (recur (conj acc (mapv #(.getString rs %) (range 1 4))))
+                 (recur (conj acc (mapv #(.getString rs (int %)) (range 1 4))))
                  acc)))))))
 
 (deftest having-over-an-expression

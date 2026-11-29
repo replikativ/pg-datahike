@@ -38,7 +38,7 @@
     (d/transact prod-conn [{pid 1 pname "Alice"} {pid 2 pname "Bob"}])
     (d/transact stag-conn [{wid 10 wname "Gadget"} {wid 11 wname "Sprocket"}])
     (let [registry {"prod" prod-conn "staging" stag-conn}
-          {:keys [server]} (pg/start-server registry {:port 0})]
+          {:keys [^datahike.pg.PgWireServer server]} (pg/start-server registry {:port 0})]
       (try
         (binding [*server*   server
                   *port*     (.getPort server)
@@ -98,7 +98,7 @@
 
 (deftest unknown-database-is-rejected
   (testing "startup itself rejects a bogus database name with 3D000"
-    (let [thrown
+    (let [^SQLException thrown
           (try
             (with-open [_ (connect-to "nonsuch")]
               :connected)

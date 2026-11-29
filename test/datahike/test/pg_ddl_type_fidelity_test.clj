@@ -21,7 +21,7 @@
             [datahike.pg.server :as pg])
   (:import [datahike.pg PgWireServer$QueryResult]))
 
-(def ^:dynamic *h* nil)
+(def ^:dynamic ^datahike.pg.PgWireServer$QueryHandler *h* nil)
 
 (defn- fixture [f]
   (let [cfg {:store {:backend :memory :id (java.util.UUID/randomUUID)}
