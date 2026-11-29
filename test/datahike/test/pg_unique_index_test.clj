@@ -848,3 +848,42 @@
     (is (nil? (state "ROLLBACK TO SAVEPOINT before_drop")))
     (is (= [["UNIQUE (id, name)"]] (read-definition)))
     (is (nil? (state "COMMIT")))))
+
+(deftest bounded-integer-index-reads
+  (is (nil? (state "CREATE TABLE bounds(k int primary key, v int)")))
+  (is (nil? (state "INSERT INTO bounds VALUES (-1,8),(0,NULL),(1,3),(2,3),(4,9)")))
+  (let [prepared (.parse *handler*
+                         "SELECT sum(v) FROM bounds b WHERE $1 <= b.k AND b.k < $2"
+                         (int-array [23 23]))
+        total (fn [lo hi]
+                (let [r (.executePrepared *handler* prepared (object-array [nil lo hi]))]
+                  (is (nil? (.error r)))
+                  (mapv vec (.rows r))))]
+    (let [index-range d/index-range
+          scans (atom [])]
+      (with-redefs [d/index-range (fn [db spec]
+                                    (swap! scans conj spec)
+                                    (index-range db spec))]
+        (is (= [["6"]] (total 0 3)))
+        (is (= [{:attrid :bounds/k :start 0 :end 3}] @scans))))
+    (is (= [["11"]] (total -1 2)))
+    (is (= [[nil]] (total 0 1)))
+    (is (= [[nil]] (total 4 2)))
+    (is (= [[nil]] (total nil 5)))
+    (is (= [["23"]] (total -1000 1000)))
+    (with-open [peer (pg/make-query-handler *conn*)]
+      (is (nil? (state "BEGIN ISOLATION LEVEL REPEATABLE READ")))
+      (is (= [["6"]] (total 1 3)))
+      (is (nil? (.error (.execute peer "UPDATE bounds SET v=10 WHERE k=1"))))
+      (is (= [["6"]] (total 1 3)))
+      (is (nil? (state "COMMIT")))
+      (is (= [["13"]] (total 1 3))))
+    (is (nil? (state "BEGIN")))
+    (is (nil? (state "INSERT INTO bounds VALUES (3,20)")))
+    (is (= [["33"]] (total 1 4)))
+    (is (nil? (state "ROLLBACK")))
+    (is (= [["13"]] (total 1 4))))
+  (is (= [["2"] ["4"]]
+         (rows "SELECT k FROM bounds WHERE k > 1 AND k <= 4 ORDER BY k")))
+  (is (= [["-1"] ["0"] ["4"]]
+         (rows "SELECT k FROM bounds WHERE (k >= -1 AND k <= 0) OR k=4 ORDER BY k"))))

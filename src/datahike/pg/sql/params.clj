@@ -897,6 +897,7 @@
           (update :sql-offset sub))
       (contains? plan :project-set) (update :project-set sub)
       (contains? plan :secondary-candidate) (update :secondary-candidate sub)
+      (contains? plan :primary-range) (update :primary-range sub)
       (contains? plan :secondary-order-candidate)
       (update :secondary-order-candidate sub)
       (contains? plan :sub-results)
