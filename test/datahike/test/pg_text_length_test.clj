@@ -33,10 +33,10 @@
 
 (use-fixtures :each tl-fixture)
 
-(defn- jdbc ^Connection []
+(defn- jdbc ^Connection [& [options]]
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port*
-        "/l?user=x&password=x&sslmode=disable&binaryTransfer=false")))
+        "/l?user=x&password=x&sslmode=disable&binaryTransfer=false" options)))
 
 (defn- exec! [^Connection c sql]
   (with-open [st (.createStatement c)] (.execute st sql)))
@@ -95,13 +95,11 @@
       (is (= "3" (one c "SELECT count(*)::text FROM t"))))))
 
 (deftest extra-float-digits-is-reported
-  ;; pgjdbc sends `extra_float_digits=2` in its StartupMessage and then
-  ;; `SET extra_float_digits = 3` (ConnectionFactoryImpl), and a startup
-  ;; parameter is a session setting -- so this session reads 3, and
-  ;; RESET goes back to the 2 it started with, as PostgreSQL's would.
-  ;; Above 0 it means shortest-round-trip, which is what our float
-  ;; renderer produces.
   (with-open [c (jdbc)]
+    (is (= "1" (one c "SHOW extra_float_digits"))))
+  (with-open [c (jdbc "&options=-c%20extra_float_digits%3D2")]
+    (is (= "2" (one c "SHOW extra_float_digits")))
+    (exec! c "SET extra_float_digits = 3")
     (is (= "3" (one c "SHOW extra_float_digits"))
         "SHOW answered an empty string, then the default 1 whatever the
          client had asked for")

@@ -468,6 +468,7 @@
   (testing "a wire-level cached-plan error cannot let speculative DDL commit"
     (with-conn [c {:preferQueryMode "extended"
                    :prepareThreshold "1"
+                   :flushCacheOnDdl "false"
                    :autosave "never"}]
       (.setAutoCommit c false)
       (with-open [ps (.prepareStatement c "SELECT * FROM t WHERE id = 1")]
