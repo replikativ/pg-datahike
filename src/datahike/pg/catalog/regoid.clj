@@ -561,15 +561,17 @@
      (mapv #(stored-routine db (first %))
            (if attr
              (d/q {:find '[?e] :in '[$ ?v]
-                   :where [['?e attr '?v]]} db value)
+                   :where [['?e attr '?v] '[?e :datahike.pg.function/oid]]} db value)
              (d/q '[:find ?e :where [?e :datahike.pg.function/oid]] db))))))
 
 (defn routines
   "Descriptors shared by pg_proc projection and regproc-family lookup.
    Builtin metadata describes PostgreSQL identities, not an assertion that
    every catalog entry has an executable implementation."
-  [db]
-  (into builtins (user-routines db)))
+  ([db] (into builtins (user-routines db)))
+  ([db name]
+   (into (get builtins-by-name name [])
+         (user-routines db :datahike.pg.function/name name))))
 
 (defn- candidates [db names]
   (when (> (count names) 2)

@@ -244,7 +244,7 @@
   [names]
   (let [extensions @extra-catalog-tables]
     (every? #(and (contains? #{"pg_class" "pg_attribute" "pg_constraint" "pg_description"
-                               "information_schema_columns"} %)
+                               "information_schema_columns" "pg_proc" "pg_indexes" "pg_index"} %)
                   (not (contains? extensions %)))
             names)))
 
@@ -2869,6 +2869,21 @@
        :pg_attribute/attisdropped false
        (pgs/row-marker-attr "pg_attribute") true})))
 
+(defn routine-rows [routines]
+  (mapv (fn [{:keys [oid proname volatile namespace-oid args ret kind language]}]
+          {:pg_proc/oid (long oid)
+           :pg_proc/proowner pg-role-oid
+           :pg_proc/prolang language
+           :pg_proc/proname proname
+           :pg_proc/provolatile volatile
+           :pg_proc/pronamespace (long namespace-oid)
+           :pg_proc/pronargs (long (count args))
+           :pg_proc/prorettype (long ret)
+           :pg_proc/proargtypes (str/join " " args)
+           :pg_proc/prokind kind
+           (pgs/row-marker-attr "pg_proc") true})
+        routines))
+
 (defn catalog-data-for*
   "Built-in catalog data — see catalog-schema-for*. Dispatches a
    per-table body; library consumers add more via the registry."
@@ -3138,19 +3153,7 @@
     "pg_transform"
     []
     "pg_proc"
-    (mapv (fn [{:keys [oid proname volatile namespace-oid args ret kind language]}]
-            {:pg_proc/oid (long oid)
-             :pg_proc/proowner pg-role-oid
-             :pg_proc/prolang language
-             :pg_proc/proname proname
-             :pg_proc/provolatile volatile
-             :pg_proc/pronamespace (long namespace-oid)
-             :pg_proc/pronargs (long (count args))
-             :pg_proc/prorettype (long ret)
-             :pg_proc/proargtypes (str/join " " args)
-             :pg_proc/prokind kind
-             (pgs/row-marker-attr "pg_proc") true})
-          (regoid/routines cte-db))
+    (routine-rows (regoid/routines cte-db))
     "pg_class"
     (complete-pg-class-rows cte-db user-schema (relation-rows user-schema cte-db))
     "pg_tables"
