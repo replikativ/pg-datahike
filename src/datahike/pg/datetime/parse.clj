@@ -132,7 +132,7 @@
 
    The ZONE is returned unresolved, as `{:kind :offset|:abbrev|:named
    …}`, because resolving it needs the validated date."
-  [fields {:keys [date-order now zone?] :as ctx}]
+  [fields {:keys [now zone?] :as ctx}]
   (loop [[{:keys [text type] :as f} & more] fields
          st {:fmask #{} :tm {:hour 0 :min 0 :sec 0 :usec 0}
              :dtype :date :ptype nil :mer hr24
@@ -413,7 +413,7 @@
    needs no date, while one with DST rules does -- `'12:00 UTC'` is
    fine and `'12:00 America/New_York'` is not, because the offset is
    not a function of the time alone."
-  [fields {:keys [date-order now zone?] :as ctx}]
+  [fields {:keys [now zone?] :as ctx}]
   (let [nf (count fields)
         ftypes (mapv :type fields)]
     (loop [i 0

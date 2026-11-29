@@ -25,7 +25,7 @@
 ;; Core rewriter
 ;; ============================================================================
 
-(defn- overlaps? [[a-start a-end] [b-start _b-end]]
+(defn- overlaps? [[_ a-end] [b-start]]
   (< b-start a-end))
 
 (defn- drop-overlaps

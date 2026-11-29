@@ -41,7 +41,7 @@
 
 (use-fixtures :each div-fixture)
 
-(defn- ^Connection jdbc []
+(defn- jdbc ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port*
         "/div?user=x&password=x&sslmode=disable&binaryTransfer=false")))

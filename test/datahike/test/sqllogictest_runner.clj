@@ -223,7 +223,7 @@
         handler (pg/make-query-handler conn)]
     (try
       (let [results (reduce
-                     (fn [{:keys [passed failed errors] :as acc} record]
+                     (fn [{:keys [passed failed errors]} record]
                        (let [msg (execute-record handler record)]
                          (if msg
                            {:passed passed :failed (inc failed) :errors (conj errors msg)}

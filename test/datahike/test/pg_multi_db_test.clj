@@ -53,7 +53,7 @@
 
 (use-fixtures :each multi-db-fixture)
 
-(defn- ^Connection connect-to [db]
+(defn- connect-to ^Connection [db]
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port* "/" db
         "?user=x&password=x&sslmode=disable&binaryTransfer=false")))

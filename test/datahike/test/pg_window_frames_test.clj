@@ -39,7 +39,7 @@
 
 (use-fixtures :each wf-fixture)
 
-(defn- ^Connection jdbc []
+(defn- jdbc ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port*
         "/wf?user=x&password=x&sslmode=disable&binaryTransfer=false")))
@@ -302,28 +302,25 @@
     (exec! c "CREATE TABLE w20 (id int)")
     (doseq [i (range 1 21)]
       (exec! c (str "INSERT INTO w20 VALUES (" i ")")))
-    (let [q (fn [expr]
-              (col c 1 (str "SELECT count(" expr ") FROM (SELECT id, "
-                            expr " OVER (ORDER BY id) AS w FROM w20) s")))]
-      (testing "no function stops writing at the ninth row"
-        (doseq [[fname expr expected]
-                [["row_number"   "ROW_NUMBER()"    "20"]
-                 ["rank"         "RANK()"          "20"]
-                 ["dense_rank"   "DENSE_RANK()"    "20"]
-                 ["percent_rank" "PERCENT_RANK()"  "20"]
-                 ["cume_dist"    "CUME_DIST()"     "20"]
-                 ["ntile"        "NTILE(4)"        "20"]
-                 ["first_value"  "FIRST_VALUE(id)" "20"]
-                 ["sum"          "SUM(id)"         "20"]]]
-          (is (= [expected]
-                 (col c 1 (str "SELECT count(w) FROM (SELECT ROW_NUMBER()"
-                               " OVER (ORDER BY id) AS rn, " expr
-                               " OVER (ORDER BY id) AS w FROM w20) s")))
-              (str fname " lost rows past the transient boundary")))
-        ;; LAG has no predecessor for the first row, so 19 is correct.
-        (is (= ["19"]
-               (col c 1 (str "SELECT count(w) FROM (SELECT LAG(id)"
-                             " OVER (ORDER BY id) AS w FROM w20) s"))))))
+    (testing "no function stops writing at the ninth row"
+      (doseq [[fname expr expected]
+              [["row_number"   "ROW_NUMBER()"    "20"]
+               ["rank"         "RANK()"          "20"]
+               ["dense_rank"   "DENSE_RANK()"    "20"]
+               ["percent_rank" "PERCENT_RANK()"  "20"]
+               ["cume_dist"    "CUME_DIST()"     "20"]
+               ["ntile"        "NTILE(4)"        "20"]
+               ["first_value"  "FIRST_VALUE(id)" "20"]
+               ["sum"          "SUM(id)"         "20"]]]
+        (is (= [expected]
+               (col c 1 (str "SELECT count(w) FROM (SELECT ROW_NUMBER()"
+                             " OVER (ORDER BY id) AS rn, " expr
+                             " OVER (ORDER BY id) AS w FROM w20) s")))
+            (str fname " lost rows past the transient boundary")))
+      ;; LAG has no predecessor for the first row, so 19 is correct.
+      (is (= ["19"]
+             (col c 1 (str "SELECT count(w) FROM (SELECT LAG(id)"
+                           " OVER (ORDER BY id) AS w FROM w20) s")))))
     (testing "and the values are right, not merely present"
       (is (= ["20"] (col c 1 (str "SELECT max(rn) FROM (SELECT ROW_NUMBER()"
                                   " OVER (ORDER BY id) AS rn FROM w20) s"))))

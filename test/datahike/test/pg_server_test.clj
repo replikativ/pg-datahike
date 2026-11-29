@@ -7,8 +7,7 @@
             [clojure.test :refer [deftest testing is use-fixtures]]
             [datahike.api :as d]
             [datahike.pg.server :as pg]
-            [datahike.pg.schema :as pgs]
-            [datahike.pg.sql :as sql])
+            [datahike.pg.schema :as pgs])
   (:import [datahike.pg PgWireServer$QueryResult]))
 
 ;; ============================================================================
@@ -184,14 +183,14 @@
     (let [b1 (mapv first (map vec (.rows (.execute *handler* "FETCH 2 FROM snap_cur"))))]
       ;; Insert a new person with age 999 — sorts at the end.
       (d/transact *conn* [{:person/name "Intruder" :person/age 999}])
-      (let [b2 (mapv first (map vec (.rows (.execute *handler* "FETCH ALL FROM snap_cur"))))]
+      (let [b2 (mapv first (map vec (.rows (.execute *handler* "FETCH ALL FROM snap_cur"))))
+            all (map #(Long/parseLong %) (concat b1 b2))]
         ;; Concat of b1 + b2 must be the original 3 person ages, not 4.
         ;; The new row with age 999 should NOT appear in the cursor.
-        (let [all (map #(Long/parseLong %) (concat b1 b2))]
-          (is (= 3 (count all))
-              (str "cursor leaked post-DECLARE row: " all))
-          (is (every? #(<= % 100) all)
-              (str "cursor saw age=999 which was inserted after DECLARE: " all)))))))
+        (is (= 3 (count all))
+            (str "cursor leaked post-DECLARE row: " all))
+        (is (every? #(<= % 100) all)
+            (str "cursor saw age=999 which was inserted after DECLARE: " all))))))
 
 (deftest test-cursor-preserves-order-by-across-pages
   (testing "ORDER BY in the declared query is honored on every FETCH"
@@ -201,11 +200,11 @@
                              "DECLARE c_ord CURSOR FOR SELECT age FROM person ORDER BY age"))))
     (let [b1 (mapv first (map vec (.rows (.execute *handler* "FETCH 2 FROM c_ord"))))
           b2 (mapv first (map vec (.rows (.execute *handler* "FETCH 2 FROM c_ord"))))
-          b3 (mapv first (map vec (.rows (.execute *handler* "FETCH 2 FROM c_ord"))))]
+          b3 (mapv first (map vec (.rows (.execute *handler* "FETCH 2 FROM c_ord"))))
+          all (concat b1 b2 b3)]
       ;; Concatenated must be strictly increasing.
-      (let [all (concat b1 b2 b3)]
-        (is (= (sort all) all)
-            (str "cursor pages lost ORDER BY: " all))))))
+      (is (= (sort all) all)
+          (str "cursor pages lost ORDER BY: " all)))))
 
 (deftest test-cursor-respects-user-limit
   (testing "user-supplied LIMIT caps the cursor's total result"
@@ -991,11 +990,11 @@
         (is (= "senior" (get result-map "Charlie"))))))
 
   (testing "Multi-branch CASE WHEN"
-    (let [r (.execute *handler* "SELECT name, CASE WHEN age > 30 THEN 'senior' WHEN age > 25 THEN 'mid' ELSE 'junior' END FROM person ORDER BY name")]
-      (let [result-map (into {} (map vec (rows r)))]
-        (is (= "mid" (get result-map "Alice")))
-        (is (= "junior" (get result-map "Bob")))
-        (is (= "senior" (get result-map "Charlie")))))))
+    (let [r (.execute *handler* "SELECT name, CASE WHEN age > 30 THEN 'senior' WHEN age > 25 THEN 'mid' ELSE 'junior' END FROM person ORDER BY name")
+          result-map (into {} (map vec (rows r)))]
+      (is (= "mid" (get result-map "Alice")))
+      (is (= "junior" (get result-map "Bob")))
+      (is (= "senior" (get result-map "Charlie"))))))
 
 ;; ============================================================================
 ;; CAST

@@ -6,7 +6,8 @@
    branch of the scanner -- the point is to pin the SHAPE of the output,
    because every later decision is made on the field types and the
    decoder cannot recover from a mis-lex."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
             [datahike.pg.datetime.lex :as lex]))
 
 (defn- lx [s] (mapv (juxt :text :type) (lex/tokenize s)))
@@ -87,7 +88,7 @@
     (is (thrown? clojure.lang.ExceptionInfo (lex/tokenize "é"))))
   (testing "more than MAXDATEFIELDS fields"
     (is (thrown? clojure.lang.ExceptionInfo
-                 (lex/tokenize (clojure.string/join " " (repeat 26 "1"))))))
+                 (lex/tokenize (str/join " " (repeat 26 "1"))))))
   (testing "but an empty string lexes to nothing -- the DECODER rejects
             it, not the lexer"
     (is (= [] (lx "")))

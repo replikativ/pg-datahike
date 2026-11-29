@@ -181,7 +181,7 @@
 ;; ============================================================================
 
 (deftest dump-emits-fk-constraints-post-data
-  (exec-sql (str "CREATE TABLE customer (id INTEGER PRIMARY KEY, name TEXT)"))
+  (exec-sql "CREATE TABLE customer (id INTEGER PRIMARY KEY, name TEXT)")
   (exec-sql (str "CREATE TABLE \"order\" ("
                  "  id INTEGER PRIMARY KEY, "
                  "  customer_id INTEGER REFERENCES customer(id))"))

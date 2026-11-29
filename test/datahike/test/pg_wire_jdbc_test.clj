@@ -23,8 +23,7 @@
             [datahike.pg.server :as pg])
   (:import [datahike.pg PgParamCodec PgWireServer PgWireServer$PgProtocolException
             PgWireServer$QueryHandlerFactory]
-           [java.sql Connection DriverManager PreparedStatement ResultSet
-            SQLException Statement Types]
+           [java.sql Connection DriverManager SQLException Types]
            [java.util.concurrent CountDownLatch TimeUnit]
            [org.postgresql.util PSQLException]))
 

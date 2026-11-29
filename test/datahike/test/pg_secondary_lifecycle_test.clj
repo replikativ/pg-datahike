@@ -46,7 +46,7 @@
      (->FailingIndex (set (:attrs config))))))
 
 (def ^:private await-secondary-ready!
-  (ns-resolve 'datahike.pg.server 'await-secondary-ready!))
+  #'server/await-secondary-ready!)
 
 (defn- config []
   {:store {:backend :memory :id (random-uuid)}

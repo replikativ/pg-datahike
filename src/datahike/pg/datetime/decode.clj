@@ -119,7 +119,7 @@
    when `is2digits` AND NOT `bc`: the branches are an if/else chain with
    `bc` first. So `'70-01-01'` is 1970 and `'70-01-01 BC'` is 70 BC, not
    1970 BC."
-  [{:keys [year mon mday yday] :as tm} fields
+  [{:keys [year yday] :as tm} fields
    {:keys [julian? two-digits? bc?]}]
   (let [tm (if (contains? fields :year)
              (cond

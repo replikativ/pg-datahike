@@ -82,6 +82,15 @@ public final class PgWireServer {
      * exception is specifically for protocol-layer failures.
      */
     public static final class PgProtocolException extends RuntimeException {
+        @java.io.Serial
+        private static final long serialVersionUID = 2386140523987920661L;
+
+        @java.io.Serial
+        private static final java.io.ObjectStreamField[] serialPersistentFields = {
+            new java.io.ObjectStreamField("sqlstate", String.class),
+            new java.io.ObjectStreamField("errorFields", java.util.Map.class)
+        };
+
         public final String sqlstate;
         /** Optional ErrorResponse detail fields (D/H/n/t/c/...); may be null. */
         public final java.util.Map<String, String> errorFields;
@@ -246,7 +255,6 @@ public final class PgWireServer {
          */
         default Object planCacheToken() { return null; }
 
-        /** Mark the handler's explicit transaction aborted after a wire-level error. */
         /**
          * The query string now being executed, as the client submitted
          * it. PostgreSQL calls this {@code debug_query_string}, and
@@ -258,6 +266,7 @@ public final class PgWireServer {
          */
         default void setQueryString(String sql) { /* default: no-op */ }
 
+        /** Mark the handler's explicit transaction aborted after a wire-level error. */
         default void markTransactionFailed() { /* default: no-op */ }
 
         /**
@@ -573,9 +582,6 @@ public final class PgWireServer {
         }
     }
 
-    /**
-     * Result of a SQL query execution.
-     */
     /** One NoticeResponse: what PostgreSQL emits for NOTICE / WARNING / INFO. */
     public static final class Notice {
         public final String severity;   // NOTICE, WARNING, INFO, DEBUG, LOG
@@ -594,6 +600,9 @@ public final class PgWireServer {
         public Notice(String severity, String message) { this(severity, "00000", message, null); }
     }
 
+    /**
+     * Result of a SQL query execution.
+     */
     public static final class QueryResult {
         public final String[] columnNames;
         public final int[] columnOids;
@@ -799,12 +808,6 @@ public final class PgWireServer {
         }
 
         /**
-         * Mark this result as the COPY-IN entry signal. The wire
-         * layer will emit CopyInResponse with {@code columnCount}
-         * columns (all text format) and transition to COPY-IN state
-         * before reading the next message.
-         */
-        /**
          * Flag this result as COPY-OUT with the given already-encoded
          * lines. {@code columnCount} goes into CopyOutResponse so a
          * client can pre-size its per-column format array; we always
@@ -817,6 +820,12 @@ public final class PgWireServer {
             return this;
         }
 
+        /**
+         * Mark this result as the COPY-IN entry signal. The wire
+         * layer will emit CopyInResponse with {@code columnCount}
+         * columns (all text format) and transition to COPY-IN state
+         * before reading the next message.
+         */
         public QueryResult withCopyInMode(int columnCount) {
             this.copyInMode = true;
             this.copyColumnCount = columnCount;
@@ -960,10 +969,7 @@ public final class PgWireServer {
             return t;
         });
 
-    /**
-     * Create a server bound to localhost (127.0.0.1) on the given port.
-     */
-    /** Create a server with a single shared handler (legacy — no per-connection tx state). */
+    /** Bind a single shared handler to localhost (legacy — no per-connection tx state). */
     public PgWireServer(int port, QueryHandler handler) {
         this(port, "127.0.0.1", () -> handler);
     }

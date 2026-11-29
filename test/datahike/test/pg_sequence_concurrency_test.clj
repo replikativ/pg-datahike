@@ -72,9 +72,9 @@
   ;; Stress: 8 threads × 100 calls = 800 nextval invocations against one
   ;; sequence. Pre-fix this reliably surfaces duplicates within ~10 runs;
   ;; post-fix the set is exactly [1 .. 800] every time.
-  (let [setup (pg/make-query-handler *conn*)]
-    (let [^PgWireServer$QueryResult r (.execute setup "CREATE SEQUENCE s START WITH 1 INCREMENT BY 1")]
-      (is (nil? (.error r)) (str "create sequence failed: " (.error r)))))
+  (let [setup (pg/make-query-handler *conn*)
+        ^PgWireServer$QueryResult r (.execute setup "CREATE SEQUENCE s START WITH 1 INCREMENT BY 1")]
+    (is (nil? (.error r)) (str "create sequence failed: " (.error r))))
   (let [n-threads 8
         n-calls 100
         total (* n-threads n-calls)
@@ -93,9 +93,9 @@
   ;; be less than MINVALUE (1)" (verified against PostgreSQL 17.10). The
   ;; first nextval then returns 0 and each call advances by 5, giving a
   ;; contiguous [0, 5, 10, … (total-1)x5].
-  (let [setup (pg/make-query-handler *conn*)]
-    (let [^PgWireServer$QueryResult r (.execute setup "CREATE SEQUENCE s5 START WITH 0 MINVALUE 0 INCREMENT BY 5")]
-      (is (nil? (.error r)))))
+  (let [setup (pg/make-query-handler *conn*)
+        ^PgWireServer$QueryResult r (.execute setup "CREATE SEQUENCE s5 START WITH 0 MINVALUE 0 INCREMENT BY 5")]
+    (is (nil? (.error r))))
   (let [n-threads 4
         n-calls 25
         total (* n-threads n-calls)

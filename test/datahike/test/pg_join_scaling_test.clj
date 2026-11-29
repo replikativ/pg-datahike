@@ -9,7 +9,8 @@
    coarse backstop with a ~50× margin over the fixed implementation so
    CI noise can't flake it, while the quadratic regression (~2.5 s at
    this size, growing 4× per doubling) trips it reliably."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
             [datahike.api :as d]
             [datahike.db.interface :as dbi]
             [datahike.pg.server :as pg]
@@ -28,8 +29,8 @@
       (.execute h "CREATE TABLE sj(id INTEGER, grp INTEGER)")
       (doseq [batch (partition-all 2000 (range n))]
         (.execute h (str "INSERT INTO sj(id,grp) VALUES "
-                         (clojure.string/join ","
-                                              (map #(str "(" % "," (mod % 100) ")") batch)))))
+                         (str/join ","
+                                   (map #(str "(" % "," (mod % 100) ")") batch)))))
       (f conn h)
       (finally
         (d/release conn)

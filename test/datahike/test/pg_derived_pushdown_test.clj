@@ -1,5 +1,6 @@
 (ns datahike.test.pg-derived-pushdown-test
-  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is use-fixtures]]
             [datahike.api :as d]
             [datahike.query :as query]
             [datahike.pg.server :as pg]
@@ -161,7 +162,7 @@
   (is (= [["2"] ["2"]]
          (rows "SELECT x FROM (SELECT id x FROM push_l OFFSET 1) t WHERE x=2 ORDER BY x"))))
 
-(defn- ^Connection jdbc []
+(defn- jdbc ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port* "/pushdown?user=x&sslmode=disable&binaryTransfer=false")))
 
@@ -209,7 +210,7 @@
 (deftest selective-product-materializes-twenty-rather-than-four-hundred-rows
   (result "CREATE TABLE push_big_l(id int)")
   (result "CREATE TABLE push_big_r(id int)")
-  (let [values (clojure.string/join "," (map #(str "(" % ")") (range 1 21)))]
+  (let [values (str/join "," (map #(str "(" % ")") (range 1 21)))]
     (result (str "INSERT INTO push_big_l VALUES" values))
     (result (str "INSERT INTO push_big_r VALUES" values)))
   (let [original d/q outputs (atom [])]

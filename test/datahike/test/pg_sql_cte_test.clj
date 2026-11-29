@@ -60,12 +60,12 @@
 
 (use-fixtures :each cte-fixture)
 
-(defn- ^Connection jdbc []
+(defn- jdbc ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port*
         "/cte?user=x&password=x&sslmode=disable&binaryTransfer=false")))
 
-(defn- ^Connection named-jdbc []
+(defn- named-jdbc ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port*
         "/cte?user=x&password=x&sslmode=disable&binaryTransfer=false"

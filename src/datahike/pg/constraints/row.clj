@@ -42,44 +42,44 @@
                                          db child)))]
                       (if (and parent (not (seen parent)))
                         (recur parent (conj seen parent) (conj out parent))
-                        out)))]
-    (let [ordered-columns
-          (:columns
-           (reduce (fn [{:keys [seen] :as state} column]
-                     (if (contains? seen (:name column))
-                       state
-                       (-> state
-                           (update :seen conj (:name column))
-                           (update :columns conj column))))
-                   {:seen #{} :columns []}
-                   (mapcat #(pgs/column-info schema % db)
-                           (cons table-name ancestors))))]
-      (into []
-            (keep (fn [{:keys [name attr]}]
-                    (when (and attr (not= :db/id attr))
-                      (let [attr (if (get schema attr)
-                                   attr
-                                   (or (some #(let [candidate (keyword % name)]
-                                                (when (get schema candidate) candidate))
-                                             ancestors)
-                                       attr))
-                            entity (d/entity db attr)
-                            publisher-generated? (:pg/publisher-generated? entity)]
-                        {:name name :attr attr
-                         ;; Session-private metadata is outside the shared catalog basis.
-                         :input-type (when-not (catalog-basis/temp-object-name? attr)
-                                       (params/column-input-type entity))
-                         :not-null? (true? (:pg/not-null entity))
-                         ;; GENERATED ALWAYS AS (expr) STORED. Carried
-                         ;; alongside the default and not as one: a
-                         ;; default fills an omitted column, and this
-                         ;; replaces whatever was written.
-                         ;; A mirror receives these values from PostgreSQL.
-                         :publisher-generated? publisher-generated?
-                         :generated (when-not publisher-generated? (:pg/generated entity))
-                         :generated-expr (when-not publisher-generated? (:pg/generated-expr entity))
-                         :default (column-default db entity)}))))
-            ordered-columns))))
+                        out)))
+        ordered-columns
+        (:columns
+         (reduce (fn [{:keys [seen] :as state} column]
+                   (if (contains? seen (:name column))
+                     state
+                     (-> state
+                         (update :seen conj (:name column))
+                         (update :columns conj column))))
+                 {:seen #{} :columns []}
+                 (mapcat #(pgs/column-info schema % db)
+                         (cons table-name ancestors))))]
+    (into []
+          (keep (fn [{:keys [name attr]}]
+                  (when (and attr (not= :db/id attr))
+                    (let [attr (if (get schema attr)
+                                 attr
+                                 (or (some #(let [candidate (keyword % name)]
+                                              (when (get schema candidate) candidate))
+                                           ancestors)
+                                     attr))
+                          entity (d/entity db attr)
+                          publisher-generated? (:pg/publisher-generated? entity)]
+                      {:name name :attr attr
+                       ;; Session-private metadata is outside the shared catalog basis.
+                       :input-type (when-not (catalog-basis/temp-object-name? attr)
+                                     (params/column-input-type entity))
+                       :not-null? (true? (:pg/not-null entity))
+                       ;; GENERATED ALWAYS AS (expr) STORED. Carried
+                       ;; alongside the default and not as one: a
+                       ;; default fills an omitted column, and this
+                       ;; replaces whatever was written.
+                       ;; A mirror receives these values from PostgreSQL.
+                       :publisher-generated? publisher-generated?
+                       :generated (when-not publisher-generated? (:pg/generated entity))
+                       :generated-expr (when-not publisher-generated? (:pg/generated-expr entity))
+                       :default (column-default db entity)}))))
+          ordered-columns)))
 
 (defn constraint-metadata
   "Read per-table row-constraint inputs without parsing SQL expressions or

@@ -19,11 +19,11 @@
 
    Expectations are a PostgreSQL 17 oracle's, driven through the same
    pgjdbc."
-  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [datahike.api :as d]
             [datahike.pg.server :as pg])
-  (:import [java.sql Connection DriverManager ResultSet ResultSetMetaData
-            SQLException Statement PreparedStatement]))
+  (:import [java.sql Connection DriverManager ResultSetMetaData SQLException]))
 
 (def ^:dynamic *port* nil)
 
@@ -40,7 +40,7 @@
 
 (use-fixtures :each fixture)
 
-(defn- ^Connection jdbc []
+(defn- jdbc ^Connection []
   (doto (DriverManager/getConnection
          (str "jdbc:postgresql://127.0.0.1:" *port*
               "/cur?user=x&password=x&sslmode=disable"))
@@ -121,7 +121,7 @@
   (with-open [c (jdbc)]
     (update! c "CREATE TABLE pag (id int, g int)")
     (update! c (str "INSERT INTO pag (id, g) VALUES "
-                    (clojure.string/join
+                    (str/join
                      ", " (for [i (range 24)] (format "(%d, %d)" i (mod i 4))))))
     (doseq [page [1 3 5 7]]
       (testing (str "fetch_size " page)
@@ -160,7 +160,7 @@
   (with-open [c (jdbc)]
     (update! c "CREATE TABLE mv (id int)")
     (update! c (str "INSERT INTO mv (id) VALUES "
-                    (clojure.string/join ", " (for [i (range 40)] (format "(%d)" i)))))
+                    (str/join ", " (for [i (range 40)] (format "(%d)" i)))))
     (testing "FETCH, MOVE, FETCH -- the MOVE must skip exactly what it says"
       (update! c "BEGIN")
       (update! c "DECLARE mc CURSOR FOR SELECT id FROM mv ORDER BY id")

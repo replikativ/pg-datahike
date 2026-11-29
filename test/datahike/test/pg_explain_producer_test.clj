@@ -2,7 +2,6 @@
   (:require [clojure.test :refer [deftest is use-fixtures]]
             [datahike.api :as d]
             [datahike.pg.sql :as sql]
-            [datahike.pg.sql.analysis :as analysis]
             [datahike.pg.sql.params :as params]
             [datahike.pg.sql.stmt :as stmt])
   (:import [net.sf.jsqlparser.parser CCJSqlParserUtil]))

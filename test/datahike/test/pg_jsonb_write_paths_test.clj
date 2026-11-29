@@ -34,7 +34,7 @@
             [datahike.pg.sql.fns :as fns])
   (:import [datahike.pg PgWireServer PgWireServer$QueryResult
             PgWireServer$QueryHandlerFactory]
-           [java.sql Connection DriverManager]))
+           [java.sql DriverManager]))
 
 (def ^:dynamic *handler* nil)
 

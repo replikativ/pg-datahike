@@ -199,7 +199,7 @@
                             (str/starts-with? (str/trim (nth lines j)) "query"))
                       [acc j]
                       (recur (inc j) (conj acc (nth lines j)))))]
-              (recur next-i
+              (recur (long next-i)
                      (conj out {:type :statement :expect expect
                                 :sql (str/trim (str/join " " parts))})))
 
@@ -219,7 +219,7 @@
                             (str/blank? (nth lines j)))
                       [acc j]
                       (recur (inc j) (conj acc (nth lines j)))))]
-              (recur next-i
+              (recur (long next-i)
                      (conj out {:type :query :types types :sort sort-mode
                                 :sql (str/trim (str/join " " sql-parts))
                                 :expected (vec exp-parts)})))

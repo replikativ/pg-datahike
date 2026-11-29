@@ -5,9 +5,11 @@
    WeakHashMap keying compared schema maps with .equals, so the first
    database to populate the cache answered for every equal-schema
    database — see datahike.pg.cache."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
             [datahike.api :as d]
-            [datahike.pg.server :as pg])
+            [datahike.pg.server :as pg]
+            [datahike.pg.sql :as sql])
   (:import [datahike.pg PgWireServer$QueryHandler]))
 
 (defn- fresh-handler []
@@ -75,14 +77,14 @@
           ast-cache (java.util.HashMap.)]
       (try
         (exec a "CREATE TABLE bulk(id INTEGER, s TEXT)")
-        (binding [datahike.pg.sql/*parse-cache* parse-cache
-                  datahike.pg.sql/*ast-cache* ast-cache]
+        (binding [sql/*parse-cache* parse-cache
+                  sql/*ast-cache* ast-cache]
           ;; Small statement → cached.
           (is (nil? (.error (exec a "INSERT INTO bulk(id,s) VALUES (1,'x')"))))
           (let [big (str "INSERT INTO bulk(id,s) VALUES "
-                         (clojure.string/join ","
-                                              (map #(str "(" % ",'" (apply str (repeat 40 \y)) "')")
-                                                   (range 2000))))
+                         (str/join ","
+                                   (map #(str "(" % ",'" (apply str (repeat 40 \y)) "')")
+                                        (range 2000))))
                 key-strings (fn []
                               ;; Translation keys start with their cache-kind
                               ;; tag; SQL text is the second component.

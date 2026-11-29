@@ -25,7 +25,7 @@
             [datahike.api :as d]
             [datahike.pg.server :as pg]
             [datahike.pg.sql.set-ops :as set-ops])
-  (:import [datahike.pg PgWireServer PgWireServer$QueryResult]
+  (:import [datahike.pg PgWireServer$QueryResult]
            [java.sql Connection DriverManager PreparedStatement ResultSet
             ResultSetMetaData Types]))
 
@@ -518,7 +518,7 @@
 ;; extended` forces the same path the real Metabase uses when an
 ;; application_name is set.
 
-(defn- ^Connection jdbc-conn []
+(defn- jdbc-conn ^Connection []
   (DriverManager/getConnection
    (str *jdbc-url* "&preferQueryMode=extended&prepareThreshold=1")))
 

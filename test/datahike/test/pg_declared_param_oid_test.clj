@@ -235,7 +235,7 @@
 
 (defn- read-until-tags [^DataInputStream in terminals]
   (loop [acc []]
-    (let [[tag body :as msg] (read-msg in)
+    (let [[tag :as msg] (read-msg in)
           acc (conj acc msg)]
       (if (terminals tag) acc (recur acc)))))
 

@@ -1,5 +1,6 @@
 (ns datahike.pg.sql.inheritance
   "Physical storage and scan branches for SQL table inheritance."
+  (:refer-clojure :exclude [descendants])
   (:require [datahike.api :as d]
             [datahike.db.interface :as dbi]
             [datahike.pg.catalog.objects :as objects]

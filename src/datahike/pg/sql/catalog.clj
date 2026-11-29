@@ -27,7 +27,6 @@
             [datahike.pg.catalog.objects :as catalog-objects]
             [datahike.pg.catalog.foreign-keys :as foreign-keys]
             [datahike.pg.catalog.regoid :as regoid]
-            [datahike.pg.jsonb :as jb]
             [datahike.pg.locks :as locks]
             [datahike.pg.pg-catalog :as pg-cat]
             [datahike.pg.schema :as pgs]
@@ -40,9 +39,7 @@
             [datahike.pg.types :as types])
   (:import [datahike.pg PgWireServer]
            [net.sf.jsqlparser.schema Table]
-           [net.sf.jsqlparser.statement.select PlainSelect Join ParenthesedSelect SetOperationList]
-           [net.sf.jsqlparser.expression.operators.relational EqualsTo]
-           [net.sf.jsqlparser.expression StringValue]))
+           [net.sf.jsqlparser.statement.select PlainSelect Join ParenthesedSelect SetOperationList]))
 
 (set! *warn-on-reflection* true)
 
@@ -2201,25 +2198,25 @@
                                      :where [[?e :datahike.pg.matview/name ?n]
                                              [(get-else $ ?e :datahike.pg.matview/populated? true)
                                               ?populated]]}
-                                   cte-db))]
-           (let [triggered (into #{} (map :table) (trigger-entities cte-db))]
-             (mapv (fn [t]
-                     (let [{tbl-oid :pg_class/oid :as identity} (table-class-identity cte-db t)
-                           row-type (catalog-objects/object-by-identity
-                                     cte-db catalog-objects/pg-type-oid
-                                     (:pg_class/relnamespace identity) (:pg_class/relname identity))]
-                       (cond-> (assoc identity
-                                      :pg_class/relispartition (contains? partitions tbl-oid)
-                                      :pg_class/relhassubclass (contains? has-children tbl-oid)
-                                      :pg_class/relkind (table-relkind (contains? parents tbl-oid)
-                                                                       (contains? matviews t))
-                                      :pg_class/relispopulated (get matviews t true)
-                                      :pg_class/reltype
-                                      (long (if (= :row-type (:datahike.pg.object/kind row-type))
-                                              (:datahike.pg.object/oid row-type) 0))
-                                      :pg_class/relhastriggers (contains? triggered t))
-                         (contains? bounds tbl-oid) (assoc :pg_class/relpartbound (get bounds tbl-oid)))))
-                   (pgs/table-names user-schema cte-db))))
+                                   cte-db))
+               triggered (into #{} (map :table) (trigger-entities cte-db))]
+           (mapv (fn [t]
+                   (let [{tbl-oid :pg_class/oid :as identity} (table-class-identity cte-db t)
+                         row-type (catalog-objects/object-by-identity
+                                   cte-db catalog-objects/pg-type-oid
+                                   (:pg_class/relnamespace identity) (:pg_class/relname identity))]
+                     (cond-> (assoc identity
+                                    :pg_class/relispartition (contains? partitions tbl-oid)
+                                    :pg_class/relhassubclass (contains? has-children tbl-oid)
+                                    :pg_class/relkind (table-relkind (contains? parents tbl-oid)
+                                                                     (contains? matviews t))
+                                    :pg_class/relispopulated (get matviews t true)
+                                    :pg_class/reltype
+                                    (long (if (= :row-type (:datahike.pg.object/kind row-type))
+                                            (:datahike.pg.object/oid row-type) 0))
+                                    :pg_class/relhastriggers (contains? triggered t))
+                       (contains? bounds tbl-oid) (assoc :pg_class/relpartbound (get bounds tbl-oid)))))
+                 (pgs/table-names user-schema cte-db)))
      ;; Composite types get a distinct backing pg_class row (relkind 'c');
      ;; pg_type.typrelid and pg_class.reltype link the two identities.
          (into
@@ -3059,8 +3056,8 @@
                             0 1)
                           (:datahike.pg.object/oid namespace)])
                        namespaces))
-        ;; Bare translator callers can supply a DB that has not passed through
-        ;; make-query-handler/ensure-pg-schema! yet.
+        ;; Bare translator callers may supply a DB before catalog admission
+        ;; has installed the namespace records.
         [{:pg_namespace/oid catalog-objects/public-namespace-oid
           :pg_namespace/nspname "public"
           :pg_namespace/nspowner pg-role-oid
@@ -4013,7 +4010,7 @@
    Only the classifier's whitelist routes now. Everything else is
    ordinary SQL: the last structural PROBE -- pgjdbc's getPrimaryKeys --
    is gone, because the catalog answers that query itself."
-  [^String sql cls-info]
+  [^String _sql cls-info]
   (let [kind (:kind cls-info)]
     (when (contains? classify-system-kinds kind) kind)))
 

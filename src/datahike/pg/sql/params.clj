@@ -1195,8 +1195,8 @@
    Nested SELECTs are separate scopes and deliberately opaque."
   [node]
   (let [seen (java.util.IdentityHashMap.)
-        names (transient #{})
-        windows (transient #{})]
+        names (java.util.HashSet.)
+        windows (java.util.HashSet.)]
     (letfn [(walk [n]
               (cond
                 (nil? n) nil
@@ -1207,11 +1207,11 @@
                   (.put seen n true)
                   (cond
                     (instance? Function n)
-                    (do (conj! names (str/lower-case (.getName ^Function n)))
+                    (do (.add names (str/lower-case (.getName ^Function n)))
                         (when-let [ps (.getParameters ^Function n)] (walk ps)))
 
                     (instance? AnalyticExpression n)
-                    (do (conj! windows (str/lower-case (.getName ^AnalyticExpression n)))
+                    (do (.add windows (str/lower-case (.getName ^AnalyticExpression n)))
                         (doseq [^java.lang.reflect.Method m (.getMethods (class n))
                                 :let [mn (.getName m)]
                                 :when (and (zero? (count (.getParameterTypes m)))
@@ -1236,7 +1236,7 @@
                       (try (walk (.invoke m n (object-array 0)))
                            (catch Throwable _)))))))]
       (walk node)
-      {:functions (persistent! names) :windows (persistent! windows)})))
+      {:functions (set names) :windows (set windows)})))
 
 (defn ast-function-names
   "Return the lower-case names of functions reachable in an expression AST,

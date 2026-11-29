@@ -35,7 +35,7 @@
 
 (use-fixtures :each cs-fixture)
 
-(defn- ^Connection jdbc []
+(defn- jdbc ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port*
         "/cs?user=x&password=x&sslmode=disable&binaryTransfer=false")))
@@ -990,9 +990,6 @@
     (is (= ["5" "6"] (col c 1 "SELECT a FROM sc_zq ORDER BY a")))
     (exec! c "INSERT INTO sc_p (a, b) VALUES (9, 1)")
     (is (= ["9"] (col c 1 "SELECT a FROM sc_p")))))
-
-(defn- sqlstate [^Connection c sql]
-  (try (exec! c sql) nil (catch java.sql.SQLException e (.getSQLState e))))
 
 (deftest names-resolve-level-by-level
   ;; PostgreSQL searches the innermost level first and stops at the first

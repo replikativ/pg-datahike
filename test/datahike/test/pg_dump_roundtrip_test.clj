@@ -5,12 +5,12 @@
    INSERT and COPY formats) on a multi-table fixture with FKs,
    sequences, mixed types, NULLs, and string-escaping edge cases."
   (:require [clojure.string :as str]
-            [clojure.test :refer [deftest testing is use-fixtures]]
+            [clojure.test :refer [deftest is use-fixtures]]
             [datahike.api :as d]
             [datahike.pg.server :as pg]
             [datahike.pg.dump :as dump])
   (:import [java.io StringReader]
-           [java.sql Connection DriverManager]
+           [java.sql DriverManager]
            [org.postgresql PGConnection]
            [org.postgresql.copy CopyManager]))
 
@@ -151,12 +151,9 @@
                 (exec! *src-port* "datahike" "INSERT INTO author VALUES (1, 'borges')")
                 (exec! *src-port* "datahike" "INSERT INTO author VALUES (2, 'calvino')")
                 (exec! *src-port* "datahike" "INSERT INTO book VALUES (10, 1, 'Ficciones')")
-                (exec! *src-port* "datahike" "INSERT INTO book VALUES (20, 2, 'Invisible Cities')"))]
-    (let [[src tgt] (roundtrip-rows build "SELECT id, name FROM author ORDER BY id" :inserts)]
-      (is (= src tgt) "author rows match"))
-    ;; book table on a fresh fixture (deftest reruns full fixture; skip extra exec by
-    ;; just re-asserting on the same dump in a single fixture pass)
-    ))
+                (exec! *src-port* "datahike" "INSERT INTO book VALUES (20, 2, 'Invisible Cities')"))
+        [src tgt] (roundtrip-rows build "SELECT id, name FROM author ORDER BY id" :inserts)]
+    (is (= src tgt) "author rows match")))
 
 (deftest roundtrip-multi-table-book-rows
   (exec! *src-port* "datahike"

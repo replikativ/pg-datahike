@@ -91,8 +91,8 @@
                             {:lint ["src" "test"]
                              :config {:output {:exclude-files ["test/integration/"]}}})]
                 (clj-kondo/print! result)
-                (when (pos? (get-in result [:summary :error] 0))
-                  (throw (ex-info "clj-kondo found errors" (:summary result)))))}
+                (when (some pos? (map (:summary result) [:error :warning]))
+                  (throw (ex-info "clj-kondo found errors or warnings" (:summary result)))))}
 
   clean {:doc "Remove build artifacts."
          :task (shell "clojure -T:build clean")}

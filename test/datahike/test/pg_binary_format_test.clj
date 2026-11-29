@@ -40,7 +40,7 @@
 
 (use-fixtures :each bin-fixture)
 
-(defn- ^Connection jdbc-binary []
+(defn- jdbc-binary ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port*
         "/b?user=x&password=x&sslmode=disable"

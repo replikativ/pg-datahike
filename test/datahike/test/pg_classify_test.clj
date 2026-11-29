@@ -13,7 +13,6 @@
 ;; ============================================================================
 
 (defn- types [sql] (mapv :type (c/tokenize sql)))
-(defn- texts [sql] (mapv :text (c/tokenize sql)))
 
 (deftest tokenize-simple
   (is (= [:ident] (types "SELECT")))

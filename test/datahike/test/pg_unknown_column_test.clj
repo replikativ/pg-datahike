@@ -27,7 +27,7 @@
    `unknown-catalog-column-raises-rather-than-answering-null`.
 
    Expectations captured from PostgreSQL 17."
-  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+  (:require [clojure.test :refer [deftest is testing]]
             [datahike.api :as d]
             [datahike.pg.server :as pg])
   (:import [datahike.pg PgWireServer$QueryResult]))

@@ -24,7 +24,7 @@
            ["[0:0]={7}" (array []) (index-path 0) 7]
            ["{{1,22},{3,4}}" (array [[1 2] [3 4]]) (index-path 1 2) 22]
            ["[2:2][3:3]={{9}}" nil (index-path 2 3) 9]]]
-    (is (= expected (assign-text base path rhs)) [path rhs])))
+    (is (= expected (assign-text base path rhs)) (pr-str [path rhs]))))
 
 (deftest slice-assignment-preserves-unaffected-values
   (doseq [[expected base path rhs]
@@ -45,7 +45,7 @@
            ["[2:3]={8,9}" nil (slice-path [2 3]) (array [8 9])]
            ["{}" nil (slice-path [2 1]) (array [])]
            ["{}" nil (slice-path [3 1]) nil]]]
-    (is (= expected (assign-text base path rhs)) [path rhs])))
+    (is (= expected (assign-text base path rhs)) (pr-str [path rhs]))))
 
 (deftest array-assignment-native-error-states
   (doseq [[code base path rhs]
@@ -66,7 +66,7 @@
            ["54000" nil (apply index-path (repeat 7 1)) 1]
            ["22004" (array [1 2]) (slice-path [nil 1]) nil]
            ["22004" nil [{:kind :slice :upper :__null__}] nil]]]
-    (is (= code (state #(assignment/assign base :int4 path rhs))) [path rhs])))
+    (is (= code (state #(assignment/assign base :int4 path rhs))) (pr-str [path rhs]))))
 
 (deftest null-source-skips-mutation-geometry
   (let [base (array [1 2])]

@@ -23,7 +23,7 @@
 
 (use-fixtures :each fixture)
 
-(defn- ^Connection jdbc []
+(defn- jdbc ^Connection []
   (DriverManager/getConnection
    (str "jdbc:postgresql://127.0.0.1:" *port*
         "/explain_analysis?user=x&password=x&sslmode=disable&binaryTransfer=false")))

@@ -29,7 +29,6 @@
    wrapped value rather than an error."
   (:require [clojure.set :as set]
             [datahike.pg.datetime.decode :as dt-dec]
-            [datahike.pg.datetime.lex :as lex]
             [datahike.pg.interval.tokens :as tokens]))
 
 (def ^:const int32-max 2147483647)

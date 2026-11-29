@@ -32,8 +32,7 @@
    only -- never `clojure.string/lower-case`, which is locale-sensitive
    and breaks under a Turkish default locale.
 
-   GENERATED -- the extraction commands are in the comment below."
-  (:require [clojure.string :as str]))
+   GENERATED -- the extraction commands are in the comment below.")
 
 ;; Regenerating after a PostgreSQL bump. From .internal/postgres-REL_<ref>:
 ;;

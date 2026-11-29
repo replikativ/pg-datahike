@@ -34,9 +34,9 @@
 
 (use-fixtures :each ns-fixture)
 
-(defn- ^Connection jdbc
-  ([] (jdbc nil))
-  ([query-mode]
+(defn- jdbc
+  (^Connection [] (jdbc nil))
+  (^Connection [query-mode]
    (DriverManager/getConnection
     (str "jdbc:postgresql://127.0.0.1:" *port*
          "/n?user=x&password=x&sslmode=disable&binaryTransfer=false"
